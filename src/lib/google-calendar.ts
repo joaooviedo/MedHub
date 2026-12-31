@@ -7,12 +7,22 @@ import type {
 
 const CALENDAR_SCOPE = "https://www.googleapis.com/auth/calendar";
 const CALENDAR_API_BASE = "https://www.googleapis.com/calendar/v3";
+const GOOGLE_REQUEST_TIMEOUT_MS = 8_000;
 
 interface GoogleCalendarConfig {
   calendarId: string;
   serviceAccountEmail: string;
   privateKey: string;
 }
+
+type ConfigValidationResult =
+  | { ok: true; config: GoogleCalendarConfig }
+  | {
+      ok: false;
+      configured: boolean;
+      step: "env" | "key_format";
+      error: string;
+    };
 
 export interface SyncableCalendarEvent {
   id: string;
@@ -39,40 +49,122 @@ interface GoogleCalendarListResponse {
 }
 
 function normalizePrivateKey(rawKey: string): string {
-  const trimmed = rawKey.trim();
-  const unwrapped =
-    (trimmed.startsWith('"') && trimmed.endsWith('"')) ||
-    (trimmed.startsWith("'") && trimmed.endsWith("'"))
-      ? trimmed.slice(1, -1)
-      : trimmed;
+  let cleaned = rawKey.trim();
+  while (
+    (cleaned.startsWith('"') && cleaned.endsWith('"')) ||
+    (cleaned.startsWith("'") && cleaned.endsWith("'"))
+  ) {
+    cleaned = cleaned.slice(1, -1).trim();
+  }
 
-  return unwrapped.replace(/\\n/g, "\n");
+  return cleaned.replace(/\\r\\n/g, "\n").replace(/\\n/g, "\n").replace(/\r\n/g, "\n");
 }
 
-function getGoogleCalendarConfig(): GoogleCalendarConfig | null {
-  const calendarId = process.env.GOOGLE_CALENDAR_ID?.trim();
-  const serviceAccountEmail = process.env.GOOGLE_SERVICE_ACCOUNT_EMAIL?.trim();
-  const rawPrivateKey = process.env.GOOGLE_SERVICE_ACCOUNT_PRIVATE_KEY;
+function validateGoogleCalendarConfig(): ConfigValidationResult {
+  const calendarId = process.env.GOOGLE_CALENDAR_ID?.trim() ?? "";
+  const serviceAccountEmail =
+    process.env.GOOGLE_SERVICE_ACCOUNT_EMAIL?.trim() ?? "";
+  const rawPrivateKey = process.env.GOOGLE_SERVICE_ACCOUNT_PRIVATE_KEY ?? "";
 
-  if (!calendarId || !serviceAccountEmail || !rawPrivateKey?.trim()) {
-    return null;
+  const missing: string[] = [];
+  if (!calendarId) missing.push("GOOGLE_CALENDAR_ID");
+  if (!serviceAccountEmail) missing.push("GOOGLE_SERVICE_ACCOUNT_EMAIL");
+  if (!rawPrivateKey.trim()) missing.push("GOOGLE_SERVICE_ACCOUNT_PRIVATE_KEY");
+
+  if (missing.length > 0) {
+    return {
+      ok: false,
+      configured: false,
+      step: "env",
+      error: `Variáveis de ambiente ausentes no servidor: ${missing.join(", ")}.`,
+    };
+  }
+
+  const privateKey = normalizePrivateKey(rawPrivateKey);
+  const hasPemMarkers =
+    privateKey.includes("BEGIN PRIVATE KEY") &&
+    privateKey.includes("END PRIVATE KEY");
+
+  if (!hasPemMarkers) {
+    return {
+      ok: false,
+      configured: true,
+      step: "key_format",
+      error:
+        "Formato inválido em GOOGLE_SERVICE_ACCOUNT_PRIVATE_KEY: a chave PEM deve conter BEGIN PRIVATE KEY e END PRIVATE KEY.",
+    };
   }
 
   return {
-    calendarId,
-    serviceAccountEmail,
-    privateKey: normalizePrivateKey(rawPrivateKey),
+    ok: true,
+    config: {
+      calendarId,
+      serviceAccountEmail,
+      privateKey,
+    },
   };
 }
 
+function isTimeoutError(err: unknown): boolean {
+  if (!(err instanceof Error)) return false;
+  const msg = err.message.toLowerCase();
+  return (
+    err.name === "TimeoutError" ||
+    err.name === "AbortError" ||
+    msg.includes("timeout") ||
+    msg.includes("aborted") ||
+    msg.includes("tempo limite")
+  );
+}
+
+function raceWithAbortSignal<T>(
+  promise: Promise<T>,
+  signal: AbortSignal,
+  timeoutMessage: string
+): Promise<T> {
+  if (signal.aborted) {
+    return Promise.reject(new Error(timeoutMessage));
+  }
+
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => {
+      reject(new Error(timeoutMessage));
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+
+    promise.then(
+      (value) => {
+        signal.removeEventListener("abort", onAbort);
+        resolve(value);
+      },
+      (err) => {
+        signal.removeEventListener("abort", onAbort);
+        reject(err);
+      }
+    );
+  });
+}
+
 async function getAccessToken(config: GoogleCalendarConfig): Promise<string> {
+  const authSignal = AbortSignal.timeout(GOOGLE_REQUEST_TIMEOUT_MS);
   const jwtClient = new JWT({
     email: config.serviceAccountEmail,
     key: config.privateKey,
     scopes: [CALENDAR_SCOPE],
   });
 
-  const credentials = await jwtClient.authorize();
+  jwtClient.transporter.defaults = {
+    ...jwtClient.transporter.defaults,
+    timeout: GOOGLE_REQUEST_TIMEOUT_MS,
+    signal: authSignal,
+  };
+
+  const credentials = await raceWithAbortSignal(
+    jwtClient.authorize(),
+    authSignal,
+    "Tempo limite de 8s excedido ao obter token OAuth do Google (possível falha de rede ou host bloqueado)."
+  );
+
   if (!credentials.access_token) {
     throw new Error(
       "Não foi possível obter o token de acesso da Service Account do Google."
@@ -96,21 +188,37 @@ export function addOneDayIso(isoDate: string): string {
 }
 
 export async function checkGoogleCalendarStatus(): Promise<GoogleCalendarStatusResponse> {
-  const config = getGoogleCalendarConfig();
-
-  if (!config) {
+  const validation = validateGoogleCalendarConfig();
+  if (!validation.ok) {
     return {
-      configured: false,
       connected: false,
-      calendarName: null,
-      timeZone: null,
-      error:
-        "Credenciais da Service Account do Google Agenda não configuradas no servidor.",
+      configured: validation.configured,
+      step: validation.step,
+      error: validation.error,
+    };
+  }
+
+  const { config } = validation;
+  let token: string;
+
+  try {
+    token = await getAccessToken(config);
+  } catch (err) {
+    const errorMessage = isTimeoutError(err)
+      ? "Tempo limite (8s) ao autenticar a Service Account no Google. Verifique a conectividade de rede ou bloqueio de host."
+      : err instanceof Error
+        ? `Falha na autenticação da Service Account: ${err.message}`
+        : "Falha ao autenticar com a Service Account do Google.";
+
+    return {
+      connected: false,
+      configured: true,
+      step: "auth",
+      error: errorMessage,
     };
   }
 
   try {
-    const token = await getAccessToken(config);
     const url = `${CALENDAR_API_BASE}/calendars/${encodeURIComponent(config.calendarId)}`;
 
     const response = await fetch(url, {
@@ -120,16 +228,26 @@ export async function checkGoogleCalendarStatus(): Promise<GoogleCalendarStatusR
         Accept: "application/json",
       },
       cache: "no-store",
+      signal: AbortSignal.timeout(GOOGLE_REQUEST_TIMEOUT_MS),
     });
 
     if (!response.ok) {
-      const statusText = response.statusText || "Erro na API";
+      let friendlyError: string;
+      if (response.status === 403) {
+        friendlyError =
+          "Permissão negada (HTTP 403). Compartilhe a agenda com o e-mail da Service Account com permissão de alteração de eventos.";
+      } else if (response.status === 404) {
+        friendlyError =
+          "Agenda não encontrada (HTTP 404). Confirme se GOOGLE_CALENDAR_ID está correto e compartilhado com a Service Account.";
+      } else {
+        friendlyError = `Google Calendar API retornou HTTP ${response.status} (${response.statusText || "erro"}).`;
+      }
+
       return {
-        configured: true,
         connected: false,
-        calendarName: null,
-        timeZone: null,
-        error: `Google Calendar respondeu HTTP ${response.status} (${statusText}). Verifique o compartilhamento da agenda com a Service Account.`,
+        configured: true,
+        step: "calendar_api",
+        error: friendlyError,
       };
     }
 
@@ -139,22 +257,23 @@ export async function checkGoogleCalendarStatus(): Promise<GoogleCalendarStatusR
     };
 
     return {
-      configured: true,
       connected: true,
+      configured: true,
       calendarName: data.summary ?? "Google Agenda conectada",
       timeZone: data.timeZone ?? null,
     };
   } catch (err) {
-    const message =
-      err instanceof Error
-        ? err.message
-        : "Falha ao autenticar com a Service Account do Google.";
+    const errorMessage = isTimeoutError(err)
+      ? "Tempo limite (8s) ao consultar a Google Calendar API. Verifique a conexão de rede do servidor."
+      : err instanceof Error
+        ? `Erro de rede ao consultar a Google Calendar API: ${err.message}`
+        : "Erro de rede ao consultar a Google Calendar API.";
+
     return {
-      configured: true,
       connected: false,
-      calendarName: null,
-      timeZone: null,
-      error: message,
+      configured: true,
+      step: "calendar_api",
+      error: errorMessage,
     };
   }
 }
@@ -186,6 +305,7 @@ async function listExistingMedHubEvents(
         Accept: "application/json",
       },
       cache: "no-store",
+      signal: AbortSignal.timeout(GOOGLE_REQUEST_TIMEOUT_MS),
     });
 
     if (!response.ok) {
@@ -266,13 +386,12 @@ export async function syncEventsToGoogleCalendar(
   syncedAt: string;
   syncedEvents: Array<{ id: string; googleEventId: string }>;
 }> {
-  const config = getGoogleCalendarConfig();
-  if (!config) {
-    throw new Error(
-      "Credenciais do Google Agenda não configuradas no ambiente do servidor."
-    );
+  const validation = validateGoogleCalendarConfig();
+  if (!validation.ok) {
+    throw new Error(validation.error);
   }
 
+  const { config } = validation;
   const token = await getAccessToken(config);
   const existingMap = await listExistingMedHubEvents(config.calendarId, token);
 
@@ -299,6 +418,7 @@ export async function syncEventsToGoogleCalendar(
             },
             body: JSON.stringify(body),
             cache: "no-store",
+            signal: AbortSignal.timeout(GOOGLE_REQUEST_TIMEOUT_MS),
           });
 
           if (!res.ok) {
@@ -309,7 +429,11 @@ export async function syncEventsToGoogleCalendar(
           }
 
           const saved = (await res.json()) as { id: string };
-          return { action: "updated" as const, id: event.id, googleEventId: saved.id };
+          return {
+            action: "updated" as const,
+            id: event.id,
+            googleEventId: saved.id,
+          };
         }
 
         const url = `${CALENDAR_API_BASE}/calendars/${encodeURIComponent(config.calendarId)}/events`;
@@ -322,6 +446,7 @@ export async function syncEventsToGoogleCalendar(
           },
           body: JSON.stringify(body),
           cache: "no-store",
+          signal: AbortSignal.timeout(GOOGLE_REQUEST_TIMEOUT_MS),
         });
 
         if (!res.ok) {
@@ -332,7 +457,11 @@ export async function syncEventsToGoogleCalendar(
         }
 
         const saved = (await res.json()) as { id: string };
-        return { action: "created" as const, id: event.id, googleEventId: saved.id };
+        return {
+          action: "created" as const,
+          id: event.id,
+          googleEventId: saved.id,
+        };
       })
     );
 

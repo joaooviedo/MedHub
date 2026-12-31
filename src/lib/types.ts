@@ -191,11 +191,18 @@ export interface MedHubDataSnapshot {
   reviewItems: ReviewItem[];
 }
 
+export type GoogleCalendarStatusStep =
+  | "env"
+  | "key_format"
+  | "auth"
+  | "calendar_api";
+
 export interface GoogleCalendarStatusResponse {
-  configured: boolean;
   connected: boolean;
-  calendarName: string | null;
-  timeZone: string | null;
+  configured?: boolean;
+  calendarName?: string | null;
+  timeZone?: string | null;
+  step?: GoogleCalendarStatusStep;
   error?: string;
 }
 

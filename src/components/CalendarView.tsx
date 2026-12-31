@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   AlertCircle,
   CalendarCheck2,
@@ -23,11 +23,24 @@ import {
 import type {
   CalendarEventType,
   GoogleCalendarStatusResponse,
+  GoogleCalendarStatusStep,
   GoogleCalendarSyncResponse,
   SemesterCode,
 } from "@/lib/types";
 
-const EVENT_TYPE_OPTIONS: Array<{ value: "todos" | CalendarEventType; label: string }> = [
+const STATUS_FETCH_TIMEOUT_MS = 10_000;
+
+const STEP_LABELS: Record<GoogleCalendarStatusStep, string> = {
+  env: "Variáveis de ambiente ausentes",
+  key_format: "Formato da chave privada",
+  auth: "Autenticação / rede (OAuth)",
+  calendar_api: "Acesso à agenda (API)",
+};
+
+const EVENT_TYPE_OPTIONS: Array<{
+  value: "todos" | CalendarEventType;
+  label: string;
+}> = [
   { value: "todos", label: "Todos os tipos" },
   { value: "marco", label: "Marco Letivo" },
   { value: "matricula", label: "Matrícula" },
@@ -59,6 +72,7 @@ export function CalendarView() {
   const [calendarStatus, setCalendarStatus] =
     useState<GoogleCalendarStatusResponse | null>(null);
   const [statusLoading, setStatusLoading] = useState(true);
+  const [checkNonce, setCheckNonce] = useState(0);
 
   // Estado da sincronização
   const [syncing, setSyncing] = useState(false);
@@ -68,41 +82,81 @@ export function CalendarView() {
     detail: string;
   } | null>(null);
 
-  const loadCalendarStatus = useCallback(async (): Promise<GoogleCalendarStatusResponse> => {
-    try {
-      const response = await fetch("/api/calendar/status", {
-        cache: "no-store",
-      });
-      return (await response.json()) as GoogleCalendarStatusResponse;
-    } catch {
-      return {
-        configured: false,
-        connected: false,
-        calendarName: null,
-        timeZone: null,
-        error: "Não foi possível consultar o status da integração.",
-      };
-    }
-  }, []);
-
-  const fetchCalendarStatus = useCallback(async () => {
-    setStatusLoading(true);
-    const result = await loadCalendarStatus();
-    setCalendarStatus(result);
-    setStatusLoading(false);
-  }, [loadCalendarStatus]);
-
   useEffect(() => {
-    let cancelled = false;
-    void loadCalendarStatus().then((result) => {
-      if (cancelled) return;
-      setCalendarStatus(result);
-      setStatusLoading(false);
-    });
+    let disposed = false;
+    let timedOut = false;
+    const controller = new AbortController();
+
+    const timeoutId = window.setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, STATUS_FETCH_TIMEOUT_MS);
+
+    async function checkStatus() {
+      try {
+        const response = await fetch("/api/calendar/status", {
+          cache: "no-store",
+          signal: controller.signal,
+        });
+
+        const rawText = await response.text();
+        let parsed: GoogleCalendarStatusResponse | null = null;
+        try {
+          parsed = JSON.parse(rawText) as GoogleCalendarStatusResponse;
+        } catch {
+          parsed = null;
+        }
+
+        if (disposed) return;
+
+        if (!parsed || typeof parsed.connected !== "boolean") {
+          setCalendarStatus({
+            connected: false,
+            configured: false,
+            step: "calendar_api",
+            error: `Resposta inesperada do servidor (HTTP ${response.status}).`,
+          });
+          return;
+        }
+
+        setCalendarStatus(parsed);
+      } catch (err) {
+        if (disposed) return;
+
+        const isAbort =
+          timedOut ||
+          (err instanceof DOMException && err.name === "AbortError") ||
+          (err instanceof Error && err.name === "AbortError");
+
+        setCalendarStatus({
+          connected: false,
+          configured: false,
+          step: "auth",
+          error: isAbort
+            ? "Tempo limite de 10s excedido ao consultar /api/calendar/status. Verifique se o servidor está respondendo ou se há bloqueio de rede."
+            : "Não foi possível conectar ao servidor para verificar o Google Agenda.",
+        });
+      } finally {
+        window.clearTimeout(timeoutId);
+        if (!disposed) {
+          setStatusLoading(false);
+        }
+      }
+    }
+
+    void checkStatus();
+
     return () => {
-      cancelled = true;
+      disposed = true;
+      window.clearTimeout(timeoutId);
+      controller.abort();
     };
-  }, [loadCalendarStatus]);
+  }, [checkNonce]);
+
+  const handleRetryStatus = () => {
+    setStatusLoading(true);
+    setCheckNonce((prev) => prev + 1);
+  };
 
   const handleSync = async () => {
     setSyncing(true);
@@ -164,7 +218,13 @@ export function CalendarView() {
         return true;
       })
       .sort((a, b) => a.start_date.localeCompare(b.start_date));
-  }, [data.calendarEvents, data.semesters, semesterFilter, monthFilter, typeFilter]);
+  }, [
+    data.calendarEvents,
+    data.semesters,
+    semesterFilter,
+    monthFilter,
+    typeFilter,
+  ]);
 
   const groupedByMonth = useMemo(() => {
     const map = new Map<number, typeof filteredEvents>();
@@ -201,7 +261,7 @@ export function CalendarView() {
           </p>
         </div>
 
-        <div className="flex flex-col gap-3 rounded-xl border border-border bg-surface-muted/45 p-4 lg:min-w-[330px]">
+        <div className="flex flex-col gap-3 rounded-xl border border-border bg-surface-muted/45 p-4 lg:min-w-[340px] lg:max-w-[380px]">
           <div className="flex items-center justify-between gap-2">
             <span className="text-xs font-semibold text-foreground">
               Google Agenda (Service Account)
@@ -209,10 +269,10 @@ export function CalendarView() {
             <button
               id="refresh-google-status"
               type="button"
-              onClick={() => void fetchCalendarStatus()}
+              onClick={handleRetryStatus}
               disabled={statusLoading}
               aria-label="Atualizar status do Google Agenda"
-              className="rounded-lg p-1 text-foreground-muted transition-colors hover:bg-surface hover:text-foreground"
+              className="rounded-lg p-1 text-foreground-muted transition-colors hover:bg-surface hover:text-foreground disabled:opacity-50"
             >
               <RefreshCw
                 className={`h-3.5 w-3.5 ${statusLoading ? "animate-spin" : ""}`}
@@ -222,10 +282,16 @@ export function CalendarView() {
           </div>
 
           {/* Badge de status da conexão */}
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             {statusLoading ? (
-              <span className="inline-flex items-center gap-1.5 rounded-lg bg-surface px-2.5 py-1 text-xs font-medium text-foreground-muted ring-1 ring-border">
-                <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+              <span
+                id="google-calendar-status-badge"
+                className="inline-flex items-center gap-1.5 rounded-lg bg-surface px-2.5 py-1 text-xs font-medium text-foreground-muted ring-1 ring-border"
+              >
+                <Loader2
+                  className="h-3.5 w-3.5 animate-spin"
+                  aria-hidden="true"
+                />
                 Verificando conexão…
               </span>
             ) : calendarStatus?.connected ? (
@@ -234,7 +300,7 @@ export function CalendarView() {
                 className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-50 px-2.5 py-1 text-xs font-semibold text-emerald-800 ring-1 ring-emerald-200 dark:bg-emerald-950/70 dark:text-emerald-300 dark:ring-emerald-800/70"
               >
                 <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
-                Conectado · {calendarStatus.calendarName}
+                Conectado · {calendarStatus.calendarName ?? "Google Agenda"}
               </span>
             ) : (
               <span
@@ -242,23 +308,35 @@ export function CalendarView() {
                 className="inline-flex items-center gap-1.5 rounded-lg bg-amber-50 px-2.5 py-1 text-xs font-semibold text-amber-800 ring-1 ring-amber-200 dark:bg-amber-950/70 dark:text-amber-300 dark:ring-amber-800/70"
               >
                 <CloudOff className="h-3.5 w-3.5" aria-hidden="true" />
-                {calendarStatus?.configured
-                  ? "Sem resposta da agenda"
-                  : "Não configurado"}
+                {calendarStatus?.step
+                  ? STEP_LABELS[calendarStatus.step]
+                  : "Desconectado"}
               </span>
             )}
           </div>
 
-          {!statusLoading && calendarStatus && !calendarStatus.connected && calendarStatus.error && (
-            <p className="text-[11px] leading-relaxed text-foreground-muted">
-              {calendarStatus.error}
-            </p>
+          {!statusLoading && calendarStatus && !calendarStatus.connected && (
+            <div className="space-y-2 rounded-lg border border-amber-200/80 bg-amber-50/70 p-2.5 text-[11px] leading-relaxed text-amber-950 dark:border-amber-800/60 dark:bg-amber-950/40 dark:text-amber-100">
+              <p>
+                {calendarStatus.error ??
+                  "Não foi possível conectar à agenda configurada."}
+              </p>
+              <button
+                id="retry-google-status-btn"
+                type="button"
+                onClick={handleRetryStatus}
+                className="inline-flex items-center gap-1.5 rounded-md bg-surface px-2.5 py-1 text-[11px] font-semibold text-foreground ring-1 ring-border transition-colors hover:bg-surface-muted"
+              >
+                <RefreshCw className="h-3 w-3" aria-hidden="true" />
+                Testar novamente
+              </button>
+            </div>
           )}
 
           <button
             id="sync-google-calendar-btn"
             type="button"
-            disabled={syncing || !calendarStatus?.connected}
+            disabled={syncing || statusLoading || !calendarStatus?.connected}
             onClick={() => void handleSync()}
             className="inline-flex items-center justify-center gap-2 rounded-xl bg-accent px-4 py-2.5 text-xs font-semibold text-white transition-colors hover:bg-accent-strong disabled:cursor-not-allowed disabled:opacity-55 dark:text-slate-950"
           >
@@ -270,8 +348,8 @@ export function CalendarView() {
             ) : (
               <>
                 <CalendarCheck2 className="h-4 w-4" aria-hidden="true" />
-                Sincronizar {activeSemesterCode.replace(".", "/")} ({semesterEventCount}{" "}
-                eventos) com Google Agenda
+                Sincronizar {activeSemesterCode.replace(".", "/")} (
+                {semesterEventCount} eventos) com Google Agenda
               </>
             )}
           </button>
