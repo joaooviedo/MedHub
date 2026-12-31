@@ -1,0 +1,43 @@
+{
+  "name": "MedHub",
+  "description": "Plataforma de gestão de estudos para Medicina — 5º semestre 2027.1 (Next.js App Router, Supabase, FSRS, Notion e Google Agenda via Service Account).",
+  "runtime": {
+    "node": "22",
+    "packageManager": "npm"
+  },
+  "setup": [
+    "npm install"
+  ],
+  "commands": {
+    "dev": "npm run dev",
+    "build": "npm run build",
+    "start": "npm run start",
+    "lint": "npm run lint"
+  },
+  "ports": [
+    3000
+  ],
+  "integrations": {
+    "supabase": {
+      "env": [
+        "NEXT_PUBLIC_SUPABASE_URL",
+        "NEXT_PUBLIC_SUPABASE_ANON_KEY"
+      ]
+    },
+    "notion": {
+      "env": [
+        "NOTION_API_KEY",
+        "NOTION_WEBHOOK_SECRET"
+      ]
+    },
+    "googleCalendar": {
+      "auth": "service_account",
+      "library": "google-auth-library",
+      "env": [
+        "GOOGLE_CALENDAR_ID",
+        "GOOGLE_SERVICE_ACCOUNT_EMAIL",
+        "GOOGLE_SERVICE_ACCOUNT_PRIVATE_KEY"
+      ]
+    }
+  }
+}
