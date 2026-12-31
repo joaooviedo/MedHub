@@ -1,46 +1,56 @@
 @import "tailwindcss";
 
 :root {
-  --background: #faf9f6;
+  --background: #f6f8f7;
   --surface: #ffffff;
-  --surface-subtle: #f3f1ec;
-  --foreground: #14191f;
-  --muted: #525d69;
-  --border: #e5e2da;
-  --accent: #0f6b5b;
-  --accent-soft: #e9f4f1;
+  --surface-muted: #eef3f1;
+  --foreground: #0f172a;
+  --foreground-muted: #475569;
+  --border: #dde5e2;
+  --accent: #0f766e;
+  --accent-strong: #115e59;
+  --accent-soft: #e6f4f1;
+  --font-system-sans: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont,
+    "Segoe UI", Roboto, "Helvetica Neue", Arial, "Noto Sans", sans-serif;
+  --font-system-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas,
+    "Liberation Mono", "Courier New", monospace;
 }
 
 @theme inline {
   --color-background: var(--background);
   --color-surface: var(--surface);
+  --color-surface-muted: var(--surface-muted);
   --color-foreground: var(--foreground);
-  --color-muted: var(--muted);
+  --color-foreground-muted: var(--foreground-muted);
   --color-border: var(--border);
   --color-accent: var(--accent);
+  --color-accent-strong: var(--accent-strong);
   --color-accent-soft: var(--accent-soft);
-  --font-sans: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont,
-    "Segoe UI", Roboto, "Helvetica Neue", Arial, "Noto Sans", sans-serif;
-  --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas,
-    "Liberation Mono", "Courier New", monospace;
+  --font-sans: var(--font-system-sans);
+  --font-mono: var(--font-system-mono);
 }
 
 @media (prefers-color-scheme: dark) {
   :root {
-    --background: #0f1316;
-    --surface: #151a1f;
-    --surface-subtle: #1b2228;
-    --foreground: #f2f4f5;
-    --muted: #98a4b0;
-    --border: #252e36;
-    --accent: #38a895;
-    --accent-soft: #132926;
+    --background: #0c1211;
+    --surface: #131c1b;
+    --surface-muted: #192423;
+    --foreground: #f1f5f4;
+    --foreground-muted: #9fb0ac;
+    --border: #243331;
+    --accent: #2dd4bf;
+    --accent-strong: #5eead4;
+    --accent-soft: #132e2b;
   }
 }
 
+html {
+  scroll-behavior: smooth;
+  scroll-padding-top: 5.5rem;
+}
+
 body {
-  background: var(--background);
+  background-color: var(--background);
   color: var(--foreground);
-  font-family: var(--font-sans);
-  font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+  font-family: var(--font-system-sans);
 }
