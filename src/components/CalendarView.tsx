@@ -1,0 +1,497 @@
+"use client";
+
+import { useCallback, useEffect, useMemo, useState } from "react";
+import {
+  AlertCircle,
+  CalendarCheck2,
+  CalendarDays,
+  CheckCircle2,
+  CloudOff,
+  Filter,
+  Loader2,
+  RefreshCw,
+} from "lucide-react";
+import { useMedHub } from "@/lib/medhub-store";
+import {
+  EVENT_TYPE_META,
+  formatDateRangePtBR,
+  getMonthFromIsoDate,
+  getSemesterCodeById,
+  MONTH_NAMES_PT,
+  SEMESTER_IDS,
+} from "@/lib/mock-data";
+import type {
+  CalendarEventType,
+  GoogleCalendarStatusResponse,
+  GoogleCalendarSyncResponse,
+  SemesterCode,
+} from "@/lib/types";
+
+const EVENT_TYPE_OPTIONS: Array<{ value: "todos" | CalendarEventType; label: string }> = [
+  { value: "todos", label: "Todos os tipos" },
+  { value: "marco", label: "Marco Letivo" },
+  { value: "matricula", label: "Matrícula" },
+  { value: "feriado", label: "Feriado" },
+  { value: "nao_letivo", label: "Não Letivo" },
+  { value: "exame", label: "Exame Final" },
+  { value: "recesso", label: "Recesso" },
+  { value: "evento", label: "Evento UFCSPA" },
+  { value: "prova", label: "Prova" },
+];
+
+export function CalendarView() {
+  const {
+    data,
+    activeSemesterCode,
+    setActiveSemesterCode,
+    markEventsSynced,
+  } = useMedHub();
+
+  const [semesterFilter, setSemesterFilter] = useState<"todos" | SemesterCode>(
+    "todos"
+  );
+  const [monthFilter, setMonthFilter] = useState<number | "todos">("todos");
+  const [typeFilter, setTypeFilter] = useState<"todos" | CalendarEventType>(
+    "todos"
+  );
+
+  // Status da integração com Google Agenda
+  const [calendarStatus, setCalendarStatus] =
+    useState<GoogleCalendarStatusResponse | null>(null);
+  const [statusLoading, setStatusLoading] = useState(true);
+
+  // Estado da sincronização
+  const [syncing, setSyncing] = useState(false);
+  const [syncFeedback, setSyncFeedback] = useState<{
+    kind: "success" | "error";
+    title: string;
+    detail: string;
+  } | null>(null);
+
+  const loadCalendarStatus = useCallback(async (): Promise<GoogleCalendarStatusResponse> => {
+    try {
+      const response = await fetch("/api/calendar/status", {
+        cache: "no-store",
+      });
+      return (await response.json()) as GoogleCalendarStatusResponse;
+    } catch {
+      return {
+        configured: false,
+        connected: false,
+        calendarName: null,
+        timeZone: null,
+        error: "Não foi possível consultar o status da integração.",
+      };
+    }
+  }, []);
+
+  const fetchCalendarStatus = useCallback(async () => {
+    setStatusLoading(true);
+    const result = await loadCalendarStatus();
+    setCalendarStatus(result);
+    setStatusLoading(false);
+  }, [loadCalendarStatus]);
+
+  useEffect(() => {
+    let cancelled = false;
+    void loadCalendarStatus().then((result) => {
+      if (cancelled) return;
+      setCalendarStatus(result);
+      setStatusLoading(false);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [loadCalendarStatus]);
+
+  const handleSync = async () => {
+    setSyncing(true);
+    setSyncFeedback(null);
+    try {
+      const response = await fetch("/api/calendar/sync", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ semesterCode: activeSemesterCode }),
+      });
+
+      const json = (await response.json()) as GoogleCalendarSyncResponse;
+      if (!response.ok || !json.ok) {
+        setSyncFeedback({
+          kind: "error",
+          title: "Falha ao sincronizar com Google Agenda",
+          detail:
+            json.error ??
+            "Verifique se as credenciais da Service Account e permissões da agenda estão corretas.",
+        });
+        return;
+      }
+
+      markEventsSynced(json.syncedEvents, json.syncedAt);
+      setSyncFeedback({
+        kind: "success",
+        title: `Sincronização de ${activeSemesterCode.replace(".", "/")} concluída`,
+        detail: `${json.created} evento(s) criado(s) e ${json.updated} atualizado(s) de um total de ${json.total} eventos do semestre.`,
+      });
+    } catch {
+      setSyncFeedback({
+        kind: "error",
+        title: "Erro de rede ao sincronizar",
+        detail:
+          "Não foi possível conectar à rota /api/calendar/sync. Tente novamente.",
+      });
+    } finally {
+      setSyncing(false);
+    }
+  };
+
+  const filteredEvents = useMemo(() => {
+    return data.calendarEvents
+      .filter((event) => {
+        if (semesterFilter !== "todos") {
+          const targetId =
+            data.semesters.find((s) => s.code === semesterFilter)?.id ??
+            SEMESTER_IDS[semesterFilter];
+          if (event.semester_id !== targetId) return false;
+        }
+        if (monthFilter !== "todos") {
+          if (getMonthFromIsoDate(event.start_date) !== monthFilter) {
+            return false;
+          }
+        }
+        if (typeFilter !== "todos" && event.event_type !== typeFilter) {
+          return false;
+        }
+        return true;
+      })
+      .sort((a, b) => a.start_date.localeCompare(b.start_date));
+  }, [data.calendarEvents, data.semesters, semesterFilter, monthFilter, typeFilter]);
+
+  const groupedByMonth = useMemo(() => {
+    const map = new Map<number, typeof filteredEvents>();
+    for (const event of filteredEvents) {
+      const m = getMonthFromIsoDate(event.start_date);
+      const list = map.get(m) ?? [];
+      list.push(event);
+      map.set(m, list);
+    }
+    return Array.from(map.entries()).sort((a, b) => a[0] - b[0]);
+  }, [filteredEvents]);
+
+  const semesterEventCount = useMemo(() => {
+    const targetId =
+      data.semesters.find((s) => s.code === activeSemesterCode)?.id ??
+      SEMESTER_IDS[activeSemesterCode];
+    return data.calendarEvents.filter((e) => e.semester_id === targetId).length;
+  }, [data.calendarEvents, data.semesters, activeSemesterCode]);
+
+  return (
+    <div className="flex flex-col gap-6">
+      {/* Cabeçalho + Integração Google Agenda */}
+      <section className="flex flex-col justify-between gap-5 rounded-2xl border border-border bg-surface p-5 shadow-xs sm:p-6 lg:flex-row lg:items-center">
+        <div className="space-y-1.5">
+          <p className="font-mono text-xs font-medium uppercase tracking-wider text-accent">
+            Calendário Institucional UFCSPA · 2027
+          </p>
+          <h1 className="text-2xl font-semibold tracking-tight text-foreground sm:text-3xl">
+            Calendário Acadêmico 2027
+          </h1>
+          <p className="text-sm text-foreground-muted">
+            Marcos letivos, matrículas, feriados, dias não letivos, jogos da
+            Copa em Porto Alegre e exames finais dos dois semestres.
+          </p>
+        </div>
+
+        <div className="flex flex-col gap-3 rounded-xl border border-border bg-surface-muted/45 p-4 lg:min-w-[330px]">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs font-semibold text-foreground">
+              Google Agenda (Service Account)
+            </span>
+            <button
+              id="refresh-google-status"
+              type="button"
+              onClick={() => void fetchCalendarStatus()}
+              disabled={statusLoading}
+              aria-label="Atualizar status do Google Agenda"
+              className="rounded-lg p-1 text-foreground-muted transition-colors hover:bg-surface hover:text-foreground"
+            >
+              <RefreshCw
+                className={`h-3.5 w-3.5 ${statusLoading ? "animate-spin" : ""}`}
+                aria-hidden="true"
+              />
+            </button>
+          </div>
+
+          {/* Badge de status da conexão */}
+          <div className="flex items-center gap-2">
+            {statusLoading ? (
+              <span className="inline-flex items-center gap-1.5 rounded-lg bg-surface px-2.5 py-1 text-xs font-medium text-foreground-muted ring-1 ring-border">
+                <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                Verificando conexão…
+              </span>
+            ) : calendarStatus?.connected ? (
+              <span
+                id="google-calendar-status-badge"
+                className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-50 px-2.5 py-1 text-xs font-semibold text-emerald-800 ring-1 ring-emerald-200 dark:bg-emerald-950/70 dark:text-emerald-300 dark:ring-emerald-800/70"
+              >
+                <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
+                Conectado · {calendarStatus.calendarName}
+              </span>
+            ) : (
+              <span
+                id="google-calendar-status-badge"
+                className="inline-flex items-center gap-1.5 rounded-lg bg-amber-50 px-2.5 py-1 text-xs font-semibold text-amber-800 ring-1 ring-amber-200 dark:bg-amber-950/70 dark:text-amber-300 dark:ring-amber-800/70"
+              >
+                <CloudOff className="h-3.5 w-3.5" aria-hidden="true" />
+                {calendarStatus?.configured
+                  ? "Sem resposta da agenda"
+                  : "Não configurado"}
+              </span>
+            )}
+          </div>
+
+          {!statusLoading && calendarStatus && !calendarStatus.connected && calendarStatus.error && (
+            <p className="text-[11px] leading-relaxed text-foreground-muted">
+              {calendarStatus.error}
+            </p>
+          )}
+
+          <button
+            id="sync-google-calendar-btn"
+            type="button"
+            disabled={syncing || !calendarStatus?.connected}
+            onClick={() => void handleSync()}
+            className="inline-flex items-center justify-center gap-2 rounded-xl bg-accent px-4 py-2.5 text-xs font-semibold text-white transition-colors hover:bg-accent-strong disabled:cursor-not-allowed disabled:opacity-55 dark:text-slate-950"
+          >
+            {syncing ? (
+              <>
+                <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+                Sincronizando {activeSemesterCode.replace(".", "/")}…
+              </>
+            ) : (
+              <>
+                <CalendarCheck2 className="h-4 w-4" aria-hidden="true" />
+                Sincronizar {activeSemesterCode.replace(".", "/")} ({semesterEventCount}{" "}
+                eventos) com Google Agenda
+              </>
+            )}
+          </button>
+        </div>
+      </section>
+
+      {/* Feedback da sincronização */}
+      {syncFeedback && (
+        <div
+          role="status"
+          className={`flex items-start gap-3 rounded-2xl border p-4 text-sm ${
+            syncFeedback.kind === "success"
+              ? "border-emerald-300 bg-emerald-50/80 text-emerald-950 dark:border-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-100"
+              : "border-rose-300 bg-rose-50/80 text-rose-950 dark:border-rose-800 dark:bg-rose-950/40 dark:text-rose-100"
+          }`}
+        >
+          {syncFeedback.kind === "success" ? (
+            <CheckCircle2
+              className="mt-0.5 h-5 w-5 shrink-0 text-emerald-600 dark:text-emerald-400"
+              aria-hidden="true"
+            />
+          ) : (
+            <AlertCircle
+              className="mt-0.5 h-5 w-5 shrink-0 text-rose-600 dark:text-rose-400"
+              aria-hidden="true"
+            />
+          )}
+          <div className="space-y-0.5">
+            <p className="font-semibold">{syncFeedback.title}</p>
+            <p className="text-xs opacity-90">{syncFeedback.detail}</p>
+          </div>
+        </div>
+      )}
+
+      {/* Filtros */}
+      <section
+        aria-label="Filtros do calendário"
+        className="flex flex-col gap-4 rounded-2xl border border-border bg-surface p-4 shadow-xs sm:p-5"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-foreground-muted">
+            <Filter className="h-3.5 w-3.5 text-accent" aria-hidden="true" />
+            <span>Filtrar eventos ({filteredEvents.length})</span>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {/* Filtro de semestre */}
+            <div className="inline-flex rounded-xl border border-border bg-surface-muted p-0.5 text-xs">
+              {(
+                [
+                  { value: "todos", label: "Todo 2027" },
+                  { value: "2027.1", label: "2027/1" },
+                  { value: "2027.2", label: "2027/2" },
+                ] as const
+              ).map((opt) => (
+                <button
+                  key={opt.value}
+                  type="button"
+                  onClick={() => {
+                    setSemesterFilter(opt.value);
+                    if (opt.value !== "todos") {
+                      setActiveSemesterCode(opt.value);
+                    }
+                  }}
+                  className={`rounded-lg px-3 py-1.5 font-semibold transition-colors ${
+                    semesterFilter === opt.value
+                      ? "bg-surface text-accent shadow-xs"
+                      : "text-foreground-muted hover:text-foreground"
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+
+            {/* Filtro de mês */}
+            <select
+              id="filter-month"
+              aria-label="Filtrar por mês"
+              value={monthFilter === "todos" ? "todos" : String(monthFilter)}
+              onChange={(e) =>
+                setMonthFilter(
+                  e.target.value === "todos" ? "todos" : Number(e.target.value)
+                )
+              }
+              className="rounded-xl border border-border bg-surface px-3 py-1.5 text-xs font-medium text-foreground focus:border-accent focus:outline-none"
+            >
+              <option value="todos">Todos os meses</option>
+              {Object.entries(MONTH_NAMES_PT).map(([num, name]) => (
+                <option key={num} value={num}>
+                  {name} 2027
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
+
+        {/* Pills de tipo de evento */}
+        <div className="flex flex-wrap gap-1.5">
+          {EVENT_TYPE_OPTIONS.map((opt) => {
+            const active = typeFilter === opt.value;
+            return (
+              <button
+                key={opt.value}
+                type="button"
+                onClick={() => setTypeFilter(opt.value)}
+                className={`rounded-lg px-3 py-1.5 text-xs font-medium transition-colors ${
+                  active
+                    ? "bg-accent text-white dark:text-slate-950"
+                    : "bg-surface-muted text-foreground-muted hover:text-foreground"
+                }`}
+              >
+                {opt.label}
+              </button>
+            );
+          })}
+        </div>
+      </section>
+
+      {/* Lista de eventos agrupada por mês */}
+      {groupedByMonth.length === 0 ? (
+        <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-border bg-surface p-12 text-center">
+          <CalendarDays
+            className="h-8 w-8 text-foreground-muted/70"
+            aria-hidden="true"
+          />
+          <p className="mt-3 text-sm font-semibold text-foreground">
+            Nenhum evento corresponde aos filtros selecionados
+          </p>
+          <button
+            type="button"
+            onClick={() => {
+              setSemesterFilter("todos");
+              setMonthFilter("todos");
+              setTypeFilter("todos");
+            }}
+            className="mt-3 rounded-lg bg-accent-soft px-3.5 py-1.5 text-xs font-semibold text-accent hover:underline"
+          >
+            Limpar filtros
+          </button>
+        </div>
+      ) : (
+        <div className="space-y-6">
+          {groupedByMonth.map(([monthNumber, events]) => (
+            <section key={monthNumber} className="space-y-2.5">
+              <div className="flex items-center justify-between px-1">
+                <h2 className="text-sm font-semibold uppercase tracking-wider text-foreground-muted">
+                  {MONTH_NAMES_PT[monthNumber]} 2027
+                </h2>
+                <span className="font-mono text-xs text-foreground-muted">
+                  {events.length}{" "}
+                  {events.length === 1 ? "evento" : "eventos"}
+                </span>
+              </div>
+
+              <div className="overflow-hidden rounded-2xl border border-border bg-surface shadow-xs">
+                <ul className="divide-y divide-border/80">
+                  {events.map((event) => {
+                    const meta = EVENT_TYPE_META[event.event_type];
+                    const semCode = getSemesterCodeById(
+                      event.semester_id,
+                      data.semesters
+                    );
+
+                    return (
+                      <li
+                        key={event.id}
+                        className="flex flex-col justify-between gap-3 p-4 transition-colors hover:bg-surface-muted/35 sm:flex-row sm:items-center sm:px-5"
+                      >
+                        <div className="flex items-start gap-3.5">
+                          <span
+                            className={`mt-1.5 h-2.5 w-2.5 shrink-0 rounded-full ${meta.dotClass}`}
+                            aria-hidden="true"
+                          />
+                          <div className="space-y-1">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="font-mono text-xs font-semibold text-foreground">
+                                {formatDateRangePtBR(
+                                  event.start_date,
+                                  event.end_date
+                                )}
+                              </span>
+                              <span
+                                className={`rounded-md px-2 py-0.5 text-[11px] font-medium ${meta.badgeClass}`}
+                              >
+                                {meta.label}
+                              </span>
+                              <span className="rounded bg-surface-muted px-1.5 py-0.5 font-mono text-[11px] text-foreground-muted">
+                                {semCode.replace(".", "/")}
+                              </span>
+                            </div>
+                            <h3 className="text-sm font-semibold text-foreground">
+                              {event.title}
+                            </h3>
+                            {event.description && (
+                              <p className="text-xs leading-relaxed text-foreground-muted">
+                                {event.description}
+                              </p>
+                            )}
+                          </div>
+                        </div>
+
+                        {event.google_event_id && (
+                          <span className="inline-flex shrink-0 items-center gap-1 self-start rounded-lg bg-emerald-50 px-2.5 py-1 text-[11px] font-medium text-emerald-800 ring-1 ring-emerald-200 sm:self-center dark:bg-emerald-950/60 dark:text-emerald-300 dark:ring-emerald-800/70">
+                            <CheckCircle2
+                              className="h-3 w-3"
+                              aria-hidden="true"
+                            />
+                            Sincronizado
+                          </span>
+                        )}
+                      </li>
+                    );
+                  })}
+                </ul>
+              </div>
+            </section>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}

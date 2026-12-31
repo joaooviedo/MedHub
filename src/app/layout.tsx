@@ -1,10 +1,16 @@
 import type { Metadata } from "next";
+import { Suspense } from "react";
+import { AppShell } from "@/components/AppShell";
+import { MedHubProvider } from "@/lib/medhub-store";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "MedHub — Medicina 2027.1 (5º Semestre)",
+  title: {
+    default: "MedHub — Medicina UFCSPA 2027",
+    template: "%s · MedHub UFCSPA",
+  },
   description:
-    "Central pessoal de estudos para Medicina (5º semestre 2027.1) com repetição espaçada FSRS, Supabase, Notion e Google Agenda.",
+    "Plataforma pessoal de estudos e organização acadêmica para Medicina UFCSPA — Ano Letivo 2027 (5º e 6º semestres).",
 };
 
 export default function RootLayout({
@@ -15,7 +21,17 @@ export default function RootLayout({
   return (
     <html lang="pt-BR" className="h-full antialiased">
       <body className="min-h-full flex flex-col bg-background text-foreground font-sans selection:bg-accent-soft selection:text-accent-strong">
-        {children}
+        <MedHubProvider>
+          <Suspense
+            fallback={
+              <div className="flex min-h-screen items-center justify-center bg-background text-sm text-foreground-muted">
+                Carregando MedHub…
+              </div>
+            }
+          >
+            <AppShell>{children}</AppShell>
+          </Suspense>
+        </MedHubProvider>
       </body>
     </html>
   );
