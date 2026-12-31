@@ -175,7 +175,9 @@ export function MedHubProvider({ children }: { children: React.ReactNode }) {
             semestersRes.data.length > 0 &&
             !subjectsRes.error &&
             subjectsRes.data &&
-            subjectsRes.data.length > 0
+            subjectsRes.data.length > 0 &&
+            !subjectSemestersRes.error &&
+            !eventsRes.error
           ) {
             const loadedSemesters = semestersRes.data as Semester[];
             const active =
@@ -199,7 +201,7 @@ export function MedHubProvider({ children }: { children: React.ReactNode }) {
             return;
           }
         } catch {
-          // Fallback automático para modo local se o banco ainda não tiver seed
+          // Fallback automático para modo local apenas se offline ou sem seed no Supabase
         }
       }
 
