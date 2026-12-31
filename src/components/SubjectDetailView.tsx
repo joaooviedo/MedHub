@@ -7,12 +7,15 @@ import {
   BookMarked,
   Brain,
   CalendarClock,
+  Check,
   CheckCircle2,
   Clock,
   FileUp,
+  Pencil,
   Plus,
   Repeat,
   Trash2,
+  X,
 } from "lucide-react";
 import { useMedHub } from "@/lib/medhub-store";
 import {
@@ -20,8 +23,14 @@ import {
   CLASS_TYPE_LABELS,
   ENROLLMENT_STATUS_META,
   formatScheduleSlots,
+  WEEKDAY_FULL,
 } from "@/lib/mock-data";
-import type { ClassStatus, ClassType, EnrollmentStatus } from "@/lib/types";
+import type {
+  ClassStatus,
+  ClassType,
+  EnrollmentStatus,
+  WeeklyScheduleSlot,
+} from "@/lib/types";
 
 type ActiveTab = "aulas" | "plano" | "revisoes";
 
@@ -31,6 +40,7 @@ const ENROLLMENT_OPTIONS: EnrollmentStatus[] = [
   "prevista",
   "a_definir",
 ];
+const WEEKDAY_OPTIONS: Array<WeeklyScheduleSlot["day"]> = [1, 2, 3, 4, 5, 6];
 
 function formatDateTimePtBR(isoString: string): string {
   const date = new Date(isoString);
@@ -50,6 +60,7 @@ export function SubjectDetailView({ subjectId }: { subjectId: string }) {
     getSubjectById,
     getSubjectLinks,
     updateEnrollmentStatus,
+    updateSubjectSemesterSchedule,
     addClassSession,
     updateClassStatus,
     deleteClassSession,
@@ -63,6 +74,78 @@ export function SubjectDetailView({ subjectId }: { subjectId: string }) {
 
   const [activeTab, setActiveTab] = useState<ActiveTab>("aulas");
   const [importNotice, setImportNotice] = useState(false);
+
+  // Edição inline de horário por semestre vinculado
+  const [editingLinkId, setEditingLinkId] = useState<string | null>(null);
+  const [draftSlots, setDraftSlots] = useState<WeeklyScheduleSlot[]>([]);
+  const [scheduleError, setScheduleError] = useState<string | null>(null);
+  const [savingSchedule, setSavingSchedule] = useState(false);
+
+  const startEditingSchedule = (
+    linkId: string,
+    currentSlots: WeeklyScheduleSlot[]
+  ) => {
+    setEditingLinkId(linkId);
+    setScheduleError(null);
+    setDraftSlots(
+      currentSlots.length > 0
+        ? currentSlots.map((slot) => ({ ...slot }))
+        : [{ day: 1, start: "14:10", end: "15:50" }]
+    );
+  };
+
+  const cancelEditingSchedule = () => {
+    setEditingLinkId(null);
+    setDraftSlots([]);
+    setScheduleError(null);
+  };
+
+  const updateDraftSlot = (
+    index: number,
+    patch: Partial<WeeklyScheduleSlot>
+  ) => {
+    setDraftSlots((prev) =>
+      prev.map((slot, i) => (i === index ? { ...slot, ...patch } : slot))
+    );
+  };
+
+  const addDraftSlot = () => {
+    setDraftSlots((prev) => [...prev, { day: 3, start: "14:10", end: "15:50" }]);
+  };
+
+  const removeDraftSlot = (index: number) => {
+    setDraftSlots((prev) => prev.filter((_, i) => i !== index));
+  };
+
+  const saveSchedule = async (linkId: string) => {
+    setScheduleError(null);
+    if (draftSlots.length === 0) {
+      setScheduleError("Informe pelo menos um horário semanal.");
+      return;
+    }
+
+    for (const slot of draftSlots) {
+      if (!slot.start || !slot.end) {
+        setScheduleError("Preencha início e fim para todos os horários.");
+        return;
+      }
+      if (slot.start >= slot.end) {
+        setScheduleError(
+          `Horário inválido em ${WEEKDAY_FULL[slot.day]}: o término deve ser maior que o início.`
+        );
+        return;
+      }
+    }
+
+    setSavingSchedule(true);
+    try {
+      await updateSubjectSemesterSchedule(linkId, draftSlots);
+      setEditingLinkId(null);
+      setDraftSlots([]);
+    } finally {
+      setSavingSchedule(false);
+    }
+  };
 
   // Formulário de cadastro de aula
   const [title, setTitle] = useState("");
@@ -216,12 +299,15 @@ export function SubjectDetailView({ subjectId }: { subjectId: string }) {
         <div className="mt-5 grid grid-cols-1 gap-3 md:grid-cols-2">
           {links.map(({ link, semester }) => {
             const statusMeta = ENROLLMENT_STATUS_META[link.enrollment_status];
+            const isEditing = editingLinkId === link.id;
+            const semSlug = semester.code.replace(".", "-");
+
             return (
               <div
                 key={link.id}
                 className="flex flex-col justify-between gap-3 rounded-xl border border-border bg-surface-muted/45 p-4"
               >
-                <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-start justify-between gap-2">
                   <div>
                     <p className="text-xs font-semibold uppercase tracking-wide text-accent">
                       {semester.name}
@@ -233,12 +319,139 @@ export function SubjectDetailView({ subjectId }: { subjectId: string }) {
                       Turma: {link.class_group}
                     </p>
                   </div>
-                  <span
-                    className={`rounded-md px-2.5 py-1 text-xs font-medium ${statusMeta.badgeClass}`}
-                  >
-                    {statusMeta.label}
-                  </span>
+
+                  <div className="flex items-center gap-2">
+                    <span
+                      className={`rounded-md px-2.5 py-1 text-xs font-medium ${statusMeta.badgeClass}`}
+                    >
+                      {statusMeta.label}
+                    </span>
+                    {!isEditing && (
+                      <button
+                        id={`edit-schedule-${semSlug}`}
+                        type="button"
+                        onClick={() =>
+                          startEditingSchedule(
+                            link.id,
+                            link.weekly_schedule_json
+                          )
+                        }
+                        className="inline-flex items-center gap-1 rounded-lg border border-border bg-surface px-2.5 py-1 text-xs font-semibold text-foreground transition-colors hover:border-accent hover:text-accent"
+                      >
+                        <Pencil className="h-3 w-3" aria-hidden="true" />
+                        Editar horário
+                      </button>
+                    )}
+                  </div>
                 </div>
+
+                {isEditing && (
+                  <div className="space-y-2.5 rounded-xl border border-border bg-surface p-3">
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-semibold text-foreground">
+                        Horário semanal ({semester.code.replace(".", "/")})
+                      </span>
+                      <button
+                        type="button"
+                        onClick={addDraftSlot}
+                        className="inline-flex items-center gap-1 text-[11px] font-semibold text-accent hover:underline"
+                      >
+                        <Plus className="h-3 w-3" aria-hidden="true" />
+                        Adicionar dia
+                      </button>
+                    </div>
+
+                    <div className="space-y-2">
+                      {draftSlots.map((slot, idx) => (
+                        <div
+                          key={`${link.id}-slot-${idx}`}
+                          className="grid grid-cols-1 gap-2 sm:grid-cols-[1fr_auto_auto_auto] sm:items-center"
+                        >
+                          <select
+                            aria-label={`Dia da semana ${idx + 1}`}
+                            value={slot.day}
+                            onChange={(e) =>
+                              updateDraftSlot(idx, {
+                                day: Number(
+                                  e.target.value
+                                ) as WeeklyScheduleSlot["day"],
+                              })
+                            }
+                            className="rounded-lg border border-border bg-surface-muted/40 px-2.5 py-1.5 text-xs font-medium text-foreground focus:border-accent focus:outline-none"
+                          >
+                            {WEEKDAY_OPTIONS.map((d) => (
+                              <option key={d} value={d}>
+                                {WEEKDAY_FULL[d]}
+                              </option>
+                            ))}
+                          </select>
+
+                          <div className="flex items-center gap-1.5">
+                            <input
+                              type="time"
+                              aria-label={`Início ${idx + 1}`}
+                              value={slot.start}
+                              onChange={(e) =>
+                                updateDraftSlot(idx, { start: e.target.value })
+                              }
+                              className="w-full rounded-lg border border-border bg-surface-muted/40 px-2 py-1.5 font-mono text-xs text-foreground focus:border-accent focus:outline-none sm:w-28"
+                            />
+                            <span className="text-xs text-foreground-muted">
+                              às
+                            </span>
+                            <input
+                              type="time"
+                              aria-label={`Fim ${idx + 1}`}
+                              value={slot.end}
+                              onChange={(e) =>
+                                updateDraftSlot(idx, { end: e.target.value })
+                              }
+                              className="w-full rounded-lg border border-border bg-surface-muted/40 px-2 py-1.5 font-mono text-xs text-foreground focus:border-accent focus:outline-none sm:w-28"
+                            />
+                          </div>
+
+                          {draftSlots.length > 1 && (
+                            <button
+                              type="button"
+                              onClick={() => removeDraftSlot(idx)}
+                              aria-label={`Remover horário ${idx + 1}`}
+                              className="inline-flex items-center justify-center rounded-lg p-1.5 text-foreground-muted transition-colors hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-950/60"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                            </button>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+
+                    {scheduleError && (
+                      <p className="rounded-lg bg-rose-50 px-2.5 py-1.5 text-[11px] font-medium text-rose-700 dark:bg-rose-950/60 dark:text-rose-300">
+                        {scheduleError}
+                      </p>
+                    )}
+
+                    <div className="flex items-center justify-end gap-2 pt-1">
+                      <button
+                        type="button"
+                        onClick={cancelEditingSchedule}
+                        className="inline-flex items-center gap-1 rounded-lg border border-border bg-surface px-3 py-1.5 text-xs font-medium text-foreground-muted hover:text-foreground"
+                      >
+                        <X className="h-3.5 w-3.5" aria-hidden="true" />
+                        Cancelar
+                      </button>
+                      <button
+                        id={`save-schedule-${semSlug}`}
+                        type="button"
+                        disabled={savingSchedule}
+                        onClick={() => void saveSchedule(link.id)}
+                        className="inline-flex items-center gap-1 rounded-lg bg-accent px-3 py-1.5 text-xs font-semibold text-white hover:bg-accent-strong disabled:opacity-60 dark:text-slate-950"
+                      >
+                        <Check className="h-3.5 w-3.5" aria-hidden="true" />
+                        {savingSchedule ? "Salvando…" : "Salvar horário"}
+                      </button>
+                    </div>
+                  </div>
+                )}
 
                 {subject.shift === "tarde" && (
                   <div className="grid grid-cols-3 gap-1 rounded-lg bg-surface p-1 ring-1 ring-border">

@@ -24,6 +24,7 @@ import type {
   Subject,
   SubjectOffering,
   SubjectSemester,
+  WeeklyScheduleSlot,
 } from "./types";
 
 const LOCAL_STORAGE_KEY = "medhub_phase1_state_v1";
@@ -62,6 +63,10 @@ interface MedHubContextValue {
   updateEnrollmentStatus: (
     subjectSemesterId: string,
     status: EnrollmentStatus
+  ) => Promise<void>;
+  updateSubjectSemesterSchedule: (
+    subjectSemesterId: string,
+    slots: WeeklyScheduleSlot[]
   ) => Promise<void>;
   addClassSession: (input: AddClassInput) => Promise<ClassSession>;
   updateClassStatus: (classId: string, status: ClassStatus) => Promise<void>;
@@ -370,6 +375,32 @@ export function MedHubProvider({ children }: { children: React.ReactNode }) {
     [storageMode]
   );
 
+  const updateSubjectSemesterSchedule = useCallback(
+    async (subjectSemesterId: string, slots: WeeklyScheduleSlot[]) => {
+      const normalized = [...slots].sort((a, b) =>
+        a.day !== b.day ? a.day - b.day : a.start.localeCompare(b.start)
+      );
+
+      setData((prev) => ({
+        ...prev,
+        subjectSemesters: prev.subjectSemesters.map((link) =>
+          link.id === subjectSemesterId
+            ? { ...link, weekly_schedule_json: normalized }
+            : link
+        ),
+      }));
+
+      const supabase = getSupabaseBrowserClient();
+      if (supabase && storageMode === "supabase") {
+        await supabase
+          .from("subject_semesters")
+          .update({ weekly_schedule_json: normalized })
+          .eq("id", subjectSemesterId);
+      }
+    },
+    [storageMode]
+  );
+
   const addClassSession = useCallback(
     async (input: AddClassInput): Promise<ClassSession> => {
       const newClass: ClassSession = {
@@ -493,6 +524,7 @@ export function MedHubProvider({ children }: { children: React.ReactNode }) {
       getSubjectLinks,
       moveSubjectToSemester,
       updateEnrollmentStatus,
+      updateSubjectSemesterSchedule,
       addClassSession,
       updateClassStatus,
       deleteClassSession,
@@ -511,6 +543,7 @@ export function MedHubProvider({ children }: { children: React.ReactNode }) {
       getSubjectLinks,
       moveSubjectToSemester,
       updateEnrollmentStatus,
+      updateSubjectSemesterSchedule,
       addClassSession,
       updateClassStatus,
       deleteClassSession,
