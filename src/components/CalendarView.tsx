@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
 import {
   AlertCircle,
@@ -37,11 +38,23 @@ const STEP_LABELS: Record<GoogleCalendarStatusStep, string> = {
   calendar_api: "Acesso à agenda (API)",
 };
 
+type CalendarTypeFilter = "todos" | "provas_trabalhos" | CalendarEventType;
+
+const ASSESSMENT_EVENT_TYPES = new Set<CalendarEventType>([
+  "prova",
+  "trabalho",
+  "seminario",
+]);
+
 const EVENT_TYPE_OPTIONS: Array<{
-  value: "todos" | CalendarEventType;
+  value: CalendarTypeFilter;
   label: string;
 }> = [
   { value: "todos", label: "Todos os tipos" },
+  { value: "provas_trabalhos", label: "Provas e Trabalhos" },
+  { value: "prova", label: "Prova" },
+  { value: "trabalho", label: "Trabalho" },
+  { value: "seminario", label: "Seminário" },
   { value: "marco", label: "Marco Letivo" },
   { value: "matricula", label: "Matrícula" },
   { value: "feriado", label: "Feriado" },
@@ -49,7 +62,6 @@ const EVENT_TYPE_OPTIONS: Array<{
   { value: "exame", label: "Exame Final" },
   { value: "recesso", label: "Recesso" },
   { value: "evento", label: "Evento UFCSPA" },
-  { value: "prova", label: "Prova" },
 ];
 
 export function CalendarView() {
@@ -64,9 +76,7 @@ export function CalendarView() {
     "todos"
   );
   const [monthFilter, setMonthFilter] = useState<number | "todos">("todos");
-  const [typeFilter, setTypeFilter] = useState<"todos" | CalendarEventType>(
-    "todos"
-  );
+  const [typeFilter, setTypeFilter] = useState<CalendarTypeFilter>("todos");
 
   // Status da integração com Google Agenda
   const [calendarStatus, setCalendarStatus] =
@@ -234,6 +244,11 @@ export function CalendarView() {
     }
   };
 
+  const subjectById = useMemo(
+    () => new Map(data.subjects.map((s) => [s.id, s])),
+    [data.subjects]
+  );
+
   const filteredEvents = useMemo(() => {
     return data.calendarEvents
       .filter((event) => {
@@ -248,7 +263,11 @@ export function CalendarView() {
             return false;
           }
         }
-        if (typeFilter !== "todos" && event.event_type !== typeFilter) {
+        if (typeFilter === "provas_trabalhos") {
+          if (!ASSESSMENT_EVENT_TYPES.has(event.event_type)) {
+            return false;
+          }
+        } else if (typeFilter !== "todos" && event.event_type !== typeFilter) {
           return false;
         }
         return true;
@@ -571,6 +590,9 @@ export function CalendarView() {
                       event.semester_id,
                       data.semesters
                     );
+                    const linkedSubject = event.subject_id
+                      ? subjectById.get(event.subject_id)
+                      : undefined;
 
                     return (
                       <li
@@ -598,6 +620,25 @@ export function CalendarView() {
                               <span className="rounded bg-surface-muted px-1.5 py-0.5 font-mono text-[11px] text-foreground-muted">
                                 {semCode.replace(".", "/")}
                               </span>
+                              {linkedSubject && (
+                                <Link
+                                  href={`/materias/${linkedSubject.id}`}
+                                  className="inline-flex items-center gap-1.5 rounded-md bg-surface px-2 py-0.5 text-[11px] font-semibold text-foreground ring-1 ring-border transition-colors hover:border-accent hover:text-accent"
+                                >
+                                  <span
+                                    className="h-2 w-2 shrink-0 rounded-full"
+                                    style={{
+                                      backgroundColor: linkedSubject.color,
+                                    }}
+                                  />
+                                  <span>{linkedSubject.name}</span>
+                                </Link>
+                              )}
+                              {event.assessment_weight && (
+                                <span className="rounded bg-surface-muted px-1.5 py-0.5 font-mono text-[11px] font-medium text-foreground-muted">
+                                  Peso: {event.assessment_weight}
+                                </span>
+                              )}
                             </div>
                             <h3 className="text-sm font-semibold text-foreground">
                               {event.title}

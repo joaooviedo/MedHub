@@ -8,7 +8,16 @@ export type CalendarEventType =
   | "matricula"
   | "exame"
   | "prova"
+  | "trabalho"
+  | "seminario"
   | "evento";
+
+export type CalendarEventSource =
+  | "institucional"
+  | "plano_de_ensino"
+  | "manual";
+
+export type AssessmentEventType = "prova" | "trabalho" | "seminario";
 
 export type SubjectShift = "manha" | "tarde";
 
@@ -106,6 +115,8 @@ export interface CalendarEvent {
   end_date: string; // YYYY-MM-DD
   all_day: boolean;
   subject_id: string | null;
+  source: CalendarEventSource;
+  assessment_weight: string | null;
   google_event_id: string | null;
   google_calendar_id: string | null;
   last_calendar_sync_at: string | null;

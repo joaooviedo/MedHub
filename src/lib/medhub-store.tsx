@@ -19,6 +19,7 @@ import type {
   ClassStatus,
   ClassType,
   EnrollmentStatus,
+  MasteryStatus,
   MedHubDataSnapshot,
   Semester,
   SemesterCode,
@@ -74,6 +75,11 @@ interface MedHubContextValue {
   addClassSession: (input: AddClassInput) => Promise<ClassSession>;
   updateClassStatus: (classId: string, status: ClassStatus) => Promise<void>;
   deleteClassSession: (classId: string) => Promise<void>;
+  updateTopicMastery: (
+    topicId: string,
+    status: MasteryStatus
+  ) => Promise<void>;
+  refreshData: () => Promise<void>;
   markEventsSynced: (
     syncedEvents: Array<{ id: string; googleEventId: string }>,
     syncedAt: string
@@ -642,6 +648,31 @@ export function MedHubProvider({ children }: { children: React.ReactNode }) {
     [storageMode]
   );
 
+  const updateTopicMastery = useCallback(
+    async (topicId: string, status: MasteryStatus) => {
+      setData((prev) => ({
+        ...prev,
+        syllabusTopics: prev.syllabusTopics.map((topic) =>
+          topic.id === topicId ? { ...topic, mastery_status: status } : topic
+        ),
+      }));
+
+      const supabase = getSupabaseBrowserClient();
+      if (supabase && storageMode === "supabase") {
+        await supabase
+          .from("syllabus_topics")
+          .update({ mastery_status: status })
+          .eq("id", topicId);
+      }
+    },
+    [storageMode]
+  );
+
+  const refreshData = useCallback(async () => {
+    const result = await fetchHydrationResult();
+    applyHydrationResult(result);
+  }, [fetchHydrationResult, applyHydrationResult]);
+
   const markEventsSynced = useCallback(
     (
       syncedEvents: Array<{ id: string; googleEventId: string }>,
@@ -691,6 +722,8 @@ export function MedHubProvider({ children }: { children: React.ReactNode }) {
       addClassSession,
       updateClassStatus,
       deleteClassSession,
+      updateTopicMastery,
+      refreshData,
       markEventsSynced,
       resetLocalState,
       signOut,
@@ -713,6 +746,8 @@ export function MedHubProvider({ children }: { children: React.ReactNode }) {
       addClassSession,
       updateClassStatus,
       deleteClassSession,
+      updateTopicMastery,
+      refreshData,
       markEventsSynced,
       resetLocalState,
       signOut,

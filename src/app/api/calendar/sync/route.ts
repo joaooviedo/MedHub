@@ -9,18 +9,27 @@ import type { CalendarEventType, SemesterCode } from "@/lib/types";
 
 export const maxDuration = 60;
 
-const syncRequestSchema = z.object({
-  semesterCode: z.enum(["2027.1", "2027.2"]),
-});
+const syncRequestSchema = z
+  .object({
+    semesterCode: z.enum(["2027.1", "2027.2"]).optional(),
+    eventIds: z.array(z.string().uuid()).max(250).optional(),
+  })
+  .refine(
+    (data) => Boolean(data.semesterCode) || Boolean(data.eventIds?.length),
+    "Informe semesterCode ('2027.1' | '2027.2') ou eventIds."
+  );
 
 interface SupabaseCalendarEventRow {
   id: string;
+  semester_id: string;
+  subject_id: string | null;
   title: string;
   description: string | null;
   event_type: CalendarEventType;
   start_date: string;
   end_date: string;
   all_day: boolean;
+  assessment_weight: string | null;
   google_event_id: string | null;
 }
 
@@ -41,7 +50,8 @@ export async function POST(request: Request) {
         {
           ok: false,
           error:
-            "Parâmetro inválido. Informe semesterCode como '2027.1' ou '2027.2'.",
+            parsed.error.issues[0]?.message ??
+            "Parâmetro inválido. Informe semesterCode ou eventIds.",
         },
         { status: 400 }
       );
@@ -54,19 +64,19 @@ export async function POST(request: Request) {
     );
   }
 
-  const semesterCode: SemesterCode = parsedBody.semesterCode;
+  const { semesterCode, eventIds } = parsedBody;
 
-  const { data: semesterRow, error: semesterError } = await supabase
-    .from("semesters")
-    .select("id")
-    .eq("code", semesterCode)
-    .maybeSingle();
+  // Carrega semestres e disciplinas para resolver semesterCode e [Nome da Disciplina]
+  const [semestersRes, subjectsRes] = await Promise.all([
+    supabase.from("semesters").select("id, code"),
+    supabase.from("subjects").select("id, name"),
+  ]);
 
-  if (semesterError || !semesterRow?.id) {
+  if (semestersRes.error) {
     return NextResponse.json(
       {
         ok: false,
-        semesterCode,
+        semesterCode: semesterCode ?? "2027.1",
         created: 0,
         updated: 0,
         skipped: 0,
@@ -74,27 +84,68 @@ export async function POST(request: Request) {
         total: 0,
         syncedAt: new Date().toISOString(),
         syncedEvents: [],
-        error:
-          semesterError?.message ??
-          `Semestre ${semesterCode} não encontrado no Supabase.`,
+        error: `Falha ao consultar semestres no Supabase: ${semestersRes.error.message}`,
       },
       { status: 500 }
     );
   }
 
-  const { data: dbEvents, error: eventsError } = await supabase
+  const semesterCodeById = new Map<string, SemesterCode>();
+  const semesterIdByCode = new Map<SemesterCode, string>();
+  for (const row of (semestersRes.data ?? []) as Array<{
+    id: string;
+    code: SemesterCode;
+  }>) {
+    semesterCodeById.set(row.id, row.code);
+    semesterIdByCode.set(row.code, row.id);
+  }
+
+  const subjectNameById = new Map<string, string>();
+  for (const row of (subjectsRes.data ?? []) as Array<{
+    id: string;
+    name: string;
+  }>) {
+    subjectNameById.set(row.id, row.name);
+  }
+
+  let eventsQuery = supabase
     .from("calendar_events")
     .select(
-      "id, title, description, event_type, start_date, end_date, all_day, google_event_id"
+      "id, semester_id, subject_id, title, description, event_type, start_date, end_date, all_day, assessment_weight, google_event_id"
     )
-    .eq("semester_id", semesterRow.id)
     .order("start_date", { ascending: true });
+
+  if (eventIds && eventIds.length > 0) {
+    eventsQuery = eventsQuery.in("id", eventIds);
+  } else if (semesterCode) {
+    const targetSemesterId = semesterIdByCode.get(semesterCode);
+    if (!targetSemesterId) {
+      return NextResponse.json(
+        {
+          ok: false,
+          semesterCode,
+          created: 0,
+          updated: 0,
+          skipped: 0,
+          failed: 0,
+          total: 0,
+          syncedAt: new Date().toISOString(),
+          syncedEvents: [],
+          error: `Semestre ${semesterCode} não encontrado no Supabase.`,
+        },
+        { status: 500 }
+      );
+    }
+    eventsQuery = eventsQuery.eq("semester_id", targetSemesterId);
+  }
+
+  const { data: dbEvents, error: eventsError } = await eventsQuery;
 
   if (eventsError) {
     return NextResponse.json(
       {
         ok: false,
-        semesterCode,
+        semesterCode: semesterCode ?? "2027.1",
         created: 0,
         updated: 0,
         skipped: 0,
@@ -108,9 +159,13 @@ export async function POST(request: Request) {
     );
   }
 
-  const eventsToSync: SyncableCalendarEvent[] = (
-    (dbEvents as SupabaseCalendarEventRow[]) ?? []
-  ).map((e) => ({
+  const rows = (dbEvents as SupabaseCalendarEventRow[]) ?? [];
+  const resolvedSemesterCode: SemesterCode =
+    semesterCode ??
+    (rows[0] ? semesterCodeById.get(rows[0].semester_id) : undefined) ??
+    "2027.1";
+
+  const eventsToSync: SyncableCalendarEvent[] = rows.map((e) => ({
     id: e.id,
     title: e.title,
     description: e.description,
@@ -118,13 +173,15 @@ export async function POST(request: Request) {
     start_date: e.start_date,
     end_date: e.end_date,
     all_day: e.all_day,
-    semesterCode,
+    semesterCode: semesterCodeById.get(e.semester_id) ?? resolvedSemesterCode,
+    subject_id: e.subject_id,
+    subjectName: e.subject_id ? (subjectNameById.get(e.subject_id) ?? null) : null,
+    assessment_weight: e.assessment_weight,
     google_event_id: e.google_event_id,
   }));
 
   try {
     const result = await syncEventsToGoogleCalendar(eventsToSync, {
-      // Persiste google_event_id e last_calendar_sync_at incrementalmente a cada evento
       onEventSynced: async ({ id, googleEventId, calendarId, syncedAt }) => {
         await supabase
           .from("calendar_events")
@@ -146,7 +203,7 @@ export async function POST(request: Request) {
     return NextResponse.json(
       {
         ok: !hasTotalFailure,
-        semesterCode,
+        semesterCode: resolvedSemesterCode,
         created: result.created,
         updated: result.updated,
         skipped: result.skipped,
@@ -174,7 +231,7 @@ export async function POST(request: Request) {
     return NextResponse.json(
       {
         ok: false,
-        semesterCode,
+        semesterCode: resolvedSemesterCode,
         created: 0,
         updated: 0,
         skipped: 0,

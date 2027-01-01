@@ -132,6 +132,37 @@ export function DashboardView() {
     };
   }, [activeSemester, todayIso]);
 
+  const subjectById = useMemo(
+    () => new Map(data.subjects.map((s) => [s.id, s])),
+    [data.subjects]
+  );
+
+  const upcomingAssessments = useMemo(() => {
+    const assessmentTypes = new Set(["prova", "trabalho", "seminario"]);
+    const semesterAssessments = data.calendarEvents
+      .filter(
+        (event) =>
+          event.semester_id === activeSemester.id &&
+          assessmentTypes.has(event.event_type)
+      )
+      .sort((a, b) => a.start_date.localeCompare(b.start_date));
+
+    if (!todayIso) {
+      return semesterAssessments.slice(0, 6);
+    }
+
+    const future = semesterAssessments.filter(
+      (event) => event.end_date >= todayIso
+    );
+    return (future.length > 0 ? future : semesterAssessments).slice(0, 6);
+  }, [data.calendarEvents, activeSemester.id, todayIso]);
+
+  const importedSyllabusCount = useMemo(
+    () =>
+      offerings.filter((o) => o.subject.syllabus_status === "importada").length,
+    [offerings]
+  );
+
   const upcomingEvents = useMemo(() => {
     const semesterEvents = data.calendarEvents
       .filter((event) => event.semester_id === activeSemester.id)
@@ -321,8 +352,14 @@ export function DashboardView() {
               <span className="text-sm text-foreground-muted">
                 Planos de ensino
               </span>
-              <span className="text-xs font-medium text-amber-700 dark:text-amber-300">
-                Pendentes (2027)
+              <span
+                className={`text-xs font-medium ${
+                  importedSyllabusCount > 0
+                    ? "text-emerald-700 dark:text-emerald-300"
+                    : "text-amber-700 dark:text-amber-300"
+                }`}
+              >
+                {importedSyllabusCount}/{stats.total} importados
               </span>
             </div>
           </div>
@@ -330,10 +367,123 @@ export function DashboardView() {
             href="/materias"
             className="mt-4 inline-flex items-center gap-1.5 text-xs font-medium text-accent hover:underline"
           >
-            Ajustar grade e status
+            Ajustar grade e importar planos
             <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
           </Link>
         </article>
+      </section>
+
+      {/* Próximas Provas e Trabalhos */}
+      <section
+        aria-labelledby="proximas-provas-heading"
+        className="flex flex-col gap-4 rounded-2xl border border-border bg-surface p-5 shadow-xs sm:p-6"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2
+              id="proximas-provas-heading"
+              className="text-lg font-semibold tracking-tight text-foreground"
+            >
+              Próximas Provas e Trabalhos
+            </h2>
+            <p className="text-xs text-foreground-muted">
+              Avaliações, entregas e seminários importados dos planos de ensino
+              em {activeSemesterCode.replace(".", "/")}
+            </p>
+          </div>
+          <Link
+            href="/calendario"
+            className="inline-flex items-center gap-1 text-xs font-semibold text-accent hover:underline"
+          >
+            Ver no calendário
+            <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+          </Link>
+        </div>
+
+        {upcomingAssessments.length === 0 ? (
+          <div className="flex flex-col items-start justify-between gap-3 rounded-xl border border-dashed border-border bg-surface-muted/35 p-4 sm:flex-row sm:items-center sm:p-5">
+            <div className="space-y-1">
+              <p className="text-sm font-semibold text-foreground">
+                Nenhuma prova ou trabalho cadastrado para{" "}
+                {activeSemesterCode.replace(".", "/")} ainda
+              </p>
+              <p className="text-xs text-foreground-muted">
+                Assim que você importar o Plano de Ensino de uma disciplina,
+                suas provas, trabalhos e seminários aparecerão aqui com contagem
+                regressiva e lembretes no Google Agenda.
+              </p>
+            </div>
+            <Link
+              href="/materias"
+              className="inline-flex shrink-0 items-center gap-1.5 rounded-xl bg-accent px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-accent-strong dark:text-slate-950"
+            >
+              Importar plano em Matérias
+              <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+            </Link>
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 gap-3 md:grid-cols-2 lg:grid-cols-3">
+            {upcomingAssessments.map((event) => {
+              const typeMeta = EVENT_TYPE_META[event.event_type];
+              const linkedSubject = event.subject_id
+                ? subjectById.get(event.subject_id)
+                : undefined;
+              const daysUntil = todayIso
+                ? diffDaysFromToday(event.start_date, todayIso)
+                : null;
+
+              return (
+                <article
+                  key={event.id}
+                  className="flex flex-col justify-between gap-3 rounded-xl border border-border bg-surface-muted/35 p-4"
+                >
+                  <div className="space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span
+                        className={`rounded-md px-2 py-0.5 text-[11px] font-medium ${typeMeta.badgeClass}`}
+                      >
+                        {typeMeta.label}
+                      </span>
+                      {daysUntil !== null && daysUntil >= 0 && (
+                        <span className="rounded-md bg-surface px-2 py-0.5 font-mono text-[11px] font-semibold text-foreground ring-1 ring-border">
+                          {daysUntil === 0
+                            ? "Hoje"
+                            : daysUntil === 1
+                              ? "Amanhã"
+                              : `em ${daysUntil}d`}
+                        </span>
+                      )}
+                    </div>
+
+                    <h3 className="text-sm font-semibold leading-snug text-foreground">
+                      {event.title}
+                    </h3>
+
+                    <p className="font-mono text-xs text-foreground-muted">
+                      {formatDateRangePtBR(event.start_date, event.end_date)}
+                      {event.assessment_weight
+                        ? ` · Peso: ${event.assessment_weight}`
+                        : ""}
+                    </p>
+                  </div>
+
+                  {linkedSubject && (
+                    <Link
+                      href={`/materias/${linkedSubject.id}`}
+                      className="inline-flex items-center gap-1.5 self-start rounded-md bg-surface px-2.5 py-1 text-xs font-medium text-foreground ring-1 ring-border transition-colors hover:border-accent hover:text-accent"
+                    >
+                      <span
+                        className="h-2 w-2 shrink-0 rounded-full"
+                        style={{ backgroundColor: linkedSubject.color }}
+                      />
+                      <span className="truncate">{linkedSubject.name}</span>
+                    </Link>
+                  )}
+                </article>
+              );
+            })}
+          </div>
+        )}
       </section>
 
       {/* Grade semanal resumida + Próximos eventos */}

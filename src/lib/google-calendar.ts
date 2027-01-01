@@ -35,6 +35,9 @@ export interface SyncableCalendarEvent {
   end_date: string; // YYYY-MM-DD
   all_day: boolean;
   semesterCode: SemesterCode;
+  subject_id?: string | null;
+  subjectName?: string | null;
+  assessment_weight?: string | null;
   google_event_id?: string | null;
 }
 
@@ -435,9 +438,41 @@ const EVENT_TYPE_COLOR_ID: Record<CalendarEventType, string> = {
   nao_letivo: "6", // Tangerine
   recesso: "5", // Banana
   exame: "4", // Flamingo
-  prova: "3", // Grape
+  prova: "11", // Tomato (alta visibilidade)
+  trabalho: "3", // Grape
+  seminario: "5", // Banana
   evento: "2", // Sage
 };
+
+const ASSESSMENT_REMINDER_TYPES = new Set<CalendarEventType>([
+  "prova",
+  "trabalho",
+  "seminario",
+]);
+
+function formatGoogleEventSummary(event: SyncableCalendarEvent): string {
+  const title = event.title.trim();
+  const subjectName = event.subjectName?.trim();
+
+  if (!event.subject_id || !subjectName) {
+    return title;
+  }
+
+  const normalizedTitle = title
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase();
+  const normalizedSubject = subjectName
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase();
+
+  if (normalizedTitle.includes(normalizedSubject)) {
+    return title;
+  }
+
+  return `[${subjectName}] ${title}`;
+}
 
 function buildGoogleEventPayload(event: SyncableCalendarEvent) {
   const exclusiveEndDate = addOneDayIso(event.end_date);
@@ -449,28 +484,52 @@ function buildGoogleEventPayload(event: SyncableCalendarEvent) {
     recesso: "Recesso",
     exame: "Exame Final",
     prova: "Prova",
+    trabalho: "Trabalho",
+    seminario: "Seminário",
     evento: "Evento UFCSPA",
   };
 
   const descriptionLines = [
     event.description?.trim(),
+    event.subjectName?.trim()
+      ? `Disciplina: ${event.subjectName.trim()}`
+      : null,
+    event.assessment_weight?.trim()
+      ? `Peso / Valor: ${event.assessment_weight.trim()}`
+      : null,
     `Tipo: ${typeLabelMap[event.event_type]}`,
     `Semestre: ${event.semesterCode.replace(".", "/")} — MedHub UFCSPA`,
   ].filter(Boolean);
 
+  const includeAssessmentReminders = ASSESSMENT_REMINDER_TYPES.has(
+    event.event_type
+  );
+
   return {
-    summary: event.title,
+    summary: formatGoogleEventSummary(event),
     description: descriptionLines.join("\n\n"),
     start: { date: event.start_date },
     end: { date: exclusiveEndDate },
     transparency: "transparent",
     colorId: EVENT_TYPE_COLOR_ID[event.event_type],
+    ...(includeAssessmentReminders
+      ? {
+          reminders: {
+            useDefault: false,
+            overrides: [
+              { method: "popup", minutes: 10080 }, // 7 dias antes
+              { method: "popup", minutes: 1440 }, // 1 dia antes
+            ],
+          },
+        }
+      : {}),
     extendedProperties: {
       private: {
         medhubEventId: event.id,
         medhubSource: "medhub-ufcspa-2027",
         medhubSemesterCode: event.semesterCode,
         medhubEventType: event.event_type,
+        ...(event.subject_id ? { medhubSubjectId: event.subject_id } : {}),
       },
     },
   };

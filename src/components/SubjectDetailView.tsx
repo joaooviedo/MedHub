@@ -6,6 +6,7 @@ import {
   ArrowLeft,
   BookMarked,
   Brain,
+  CalendarCheck2,
   CalendarClock,
   Check,
   CheckCircle2,
@@ -17,30 +18,75 @@ import {
   Trash2,
   X,
 } from "lucide-react";
+import { SyllabusImporterModal } from "@/components/SyllabusImporterModal";
 import { useMedHub } from "@/lib/medhub-store";
 import {
   CLASS_STATUS_LABELS,
   CLASS_TYPE_LABELS,
   ENROLLMENT_STATUS_META,
+  EVENT_TYPE_META,
+  formatDateRangePtBR,
   formatScheduleSlots,
+  MASTERY_STATUS_META,
   WEEKDAY_FULL,
 } from "@/lib/mock-data";
 import type {
   ClassStatus,
   ClassType,
   EnrollmentStatus,
+  MasteryStatus,
+  SyllabusTopic,
   WeeklyScheduleSlot,
 } from "@/lib/types";
 
 type ActiveTab = "aulas" | "plano" | "revisoes";
 
 const CLASS_STATUS_ORDER: ClassStatus[] = ["planejada", "assistida", "resumida"];
+const MASTERY_ORDER: MasteryStatus[] = [
+  "nao_iniciado",
+  "em_estudo",
+  "revisao",
+  "dominado",
+];
 const ENROLLMENT_OPTIONS: EnrollmentStatus[] = [
   "confirmada",
   "prevista",
   "a_definir",
 ];
 const WEEKDAY_OPTIONS: Array<WeeklyScheduleSlot["day"]> = [1, 2, 3, 4, 5, 6];
+
+function buildOrderedTopicRows(
+  topics: SyllabusTopic[]
+): Array<{ topic: SyllabusTopic; depth: number }> {
+  const byParent = new Map<string | null, SyllabusTopic[]>();
+  const idSet = new Set(topics.map((t) => t.id));
+
+  for (const t of topics) {
+    const parentKey = t.parent_id && idSet.has(t.parent_id) ? t.parent_id : null;
+    const list = byParent.get(parentKey) ?? [];
+    list.push(t);
+    byParent.set(parentKey, list);
+  }
+
+  for (const list of byParent.values()) {
+    list.sort((a, b) => a.sort_order - b.sort_order);
+  }
+
+  const ordered: Array<{ topic: SyllabusTopic; depth: number }> = [];
+  const visited = new Set<string>();
+
+  function walk(parentId: string | null, depth: number) {
+    for (const item of byParent.get(parentId) ?? []) {
+      if (visited.has(item.id)) continue;
+      visited.add(item.id);
+      ordered.push({ topic: item, depth });
+      walk(item.id, Math.min(depth + 1, 3));
+    }
+  }
+
+  walk(null, 0);
+  return ordered;
+}
 
 function formatDateTimePtBR(isoString: string): string {
   const date = new Date(isoString);
@@ -64,6 +110,8 @@ export function SubjectDetailView({ subjectId }: { subjectId: string }) {
     addClassSession,
     updateClassStatus,
     deleteClassSession,
+    updateTopicMastery,
+    refreshData,
   } = useMedHub();
 
   const subject = getSubjectById(subjectId);
@@ -73,7 +121,7 @@ export function SubjectDetailView({ subjectId }: { subjectId: string }) {
   );
 
   const [activeTab, setActiveTab] = useState<ActiveTab>("aulas");
-  const [importNotice, setImportNotice] = useState(false);
+  const [importerOpen, setImporterOpen] = useState(false);
 
   // Edição inline de horário por semestre vinculado
   const [editingLinkId, setEditingLinkId] = useState<string | null>(null);
@@ -171,6 +219,19 @@ export function SubjectDetailView({ subjectId }: { subjectId: string }) {
         .filter((t) => t.subject_id === subjectId)
         .sort((a, b) => a.sort_order - b.sort_order),
     [data.syllabusTopics, subjectId]
+  );
+
+  const orderedTopics = useMemo(
+    () => buildOrderedTopicRows(subjectTopics),
+    [subjectTopics]
+  );
+
+  const subjectAssessments = useMemo(
+    () =>
+      data.calendarEvents
+        .filter((e) => e.subject_id === subjectId)
+        .sort((a, b) => a.start_date.localeCompare(b.start_date)),
+    [data.calendarEvents, subjectId]
   );
 
   const subjectReviews = useMemo(
@@ -770,8 +831,8 @@ export function SubjectDetailView({ subjectId }: { subjectId: string }) {
 
           {/* ABA TEMAS DO PLANO DE ENSINO */}
           {activeTab === "plano" && (
-            <div className="space-y-4">
-              {subjectTopics.length === 0 ? (
+            <div className="space-y-6">
+              {orderedTopics.length === 0 && subjectAssessments.length === 0 ? (
                 <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-border bg-surface-muted/35 px-6 py-14 text-center">
                   <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-accent-soft text-accent">
                     <BookMarked className="h-6 w-6" aria-hidden="true" />
@@ -780,46 +841,148 @@ export function SubjectDetailView({ subjectId }: { subjectId: string }) {
                     Plano de Ensino 2027 pendente
                   </h2>
                   <p className="mt-1.5 max-w-md text-sm text-foreground-muted">
-                    Assim que a UFCSPA disponibilizar o plano de ensino oficial
-                    de <strong className="text-foreground">{subject.name}</strong>
-                    , você poderá importar a árvore completa de temas e vincular
-                    cada aula aos tópicos cobrados em prova.
+                    Importe a árvore de temas, aulas previstas e datas de
+                    provas, trabalhos e seminários de{" "}
+                    <strong className="text-foreground">{subject.name}</strong>{" "}
+                    por JSON estruturado ou cadastro manual rápido — já
+                    sincronizando com o Google Agenda.
                   </p>
                   <button
                     id="import-syllabus-btn"
                     type="button"
-                    onClick={() => setImportNotice(true)}
-                    className="mt-5 inline-flex items-center gap-2 rounded-xl border border-border bg-surface px-4 py-2.5 text-sm font-semibold text-foreground shadow-2xs transition-colors hover:border-accent hover:text-accent"
+                    onClick={() => setImporterOpen(true)}
+                    className="mt-5 inline-flex items-center gap-2 rounded-xl bg-accent px-5 py-2.5 text-sm font-semibold text-white shadow-xs transition-colors hover:bg-accent-strong dark:text-slate-950"
                   >
-                    <FileUp className="h-4 w-4 text-accent" aria-hidden="true" />
-                    Importar Plano 2027 (em breve)
+                    <FileUp className="h-4 w-4" aria-hidden="true" />
+                    Importar Plano de Ensino
                   </button>
-                  {importNotice && (
-                    <p className="mt-3 max-w-md rounded-xl bg-accent-soft px-4 py-2.5 text-xs text-accent-strong dark:text-accent">
-                      A importação estruturada de Planos de Ensino (PDF/Markdown)
-                      está planejada para a Fase 2 do MedHub. A tabela{" "}
-                      <code className="font-mono">syllabus_topics</code> já está
-                      pronta no schema do Supabase.
-                    </p>
-                  )}
                 </div>
               ) : (
-                <ul className="divide-y divide-border">
-                  {subjectTopics.map((topic) => (
-                    <li
-                      key={topic.id}
-                      className="flex items-center justify-between py-3 text-sm"
+                <>
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                      <h2 className="text-base font-semibold text-foreground">
+                        Plano de Ensino ({orderedTopics.length}{" "}
+                        {orderedTopics.length === 1 ? "tema" : "temas"})
+                      </h2>
+                      <p className="text-xs text-foreground-muted">
+                        Clique no status de domínio para acompanhar seu progresso
+                        em cada tópico.
+                      </p>
+                    </div>
+                    <button
+                      id="import-syllabus-btn"
+                      type="button"
+                      onClick={() => setImporterOpen(true)}
+                      className="inline-flex items-center gap-2 rounded-xl bg-accent px-4 py-2 text-xs font-semibold text-white shadow-xs transition-colors hover:bg-accent-strong dark:text-slate-950"
                     >
-                      <span className="font-medium text-foreground">
-                        {topic.code ? `${topic.code} · ` : ""}
-                        {topic.title}
-                      </span>
-                      <span className="rounded-md bg-surface-muted px-2 py-0.5 text-xs text-foreground-muted">
-                        {topic.mastery_status}
-                      </span>
-                    </li>
-                  ))}
-                </ul>
+                      <FileUp className="h-3.5 w-3.5" aria-hidden="true" />
+                      Importar / Adicionar itens
+                    </button>
+                  </div>
+
+                  {/* Avaliações e entregas vinculadas à disciplina */}
+                  {subjectAssessments.length > 0 && (
+                    <div className="space-y-2.5 rounded-xl border border-border bg-surface-muted/35 p-4">
+                      <h3 className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-foreground-muted">
+                        <CalendarCheck2
+                          className="h-3.5 w-3.5 text-accent"
+                          aria-hidden="true"
+                        />
+                        Provas, Trabalhos e Seminários ({subjectAssessments.length})
+                      </h3>
+                      <ul className="divide-y divide-border/70">
+                        {subjectAssessments.map((event) => {
+                          const meta = EVENT_TYPE_META[event.event_type];
+                          return (
+                            <li
+                              key={event.id}
+                              className="flex flex-wrap items-center justify-between gap-2 py-2.5 first:pt-1 last:pb-0 text-xs"
+                            >
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span className="font-mono font-semibold text-foreground">
+                                  {formatDateRangePtBR(
+                                    event.start_date,
+                                    event.end_date
+                                  )}
+                                </span>
+                                <span
+                                  className={`rounded-md px-2 py-0.5 text-[11px] font-medium ${meta.badgeClass}`}
+                                >
+                                  {meta.label}
+                                </span>
+                                <span className="font-semibold text-foreground">
+                                  {event.title}
+                                </span>
+                                {event.assessment_weight && (
+                                  <span className="rounded bg-surface px-1.5 py-0.5 font-mono text-[11px] text-foreground-muted ring-1 ring-border">
+                                    Peso: {event.assessment_weight}
+                                  </span>
+                                )}
+                              </div>
+                              {event.google_event_id && (
+                                <span className="inline-flex items-center gap-1 rounded-md bg-emerald-50 px-2 py-0.5 text-[11px] font-medium text-emerald-800 ring-1 ring-emerald-200 dark:bg-emerald-950/60 dark:text-emerald-300 dark:ring-emerald-800/70">
+                                  <CheckCircle2 className="h-3 w-3" />
+                                  Google Agenda
+                                </span>
+                              )}
+                            </li>
+                          );
+                        })}
+                      </ul>
+                    </div>
+                  )}
+
+                  {/* Árvore hierárquica de temas */}
+                  {orderedTopics.length > 0 && (
+                    <ul className="divide-y divide-border/80 rounded-xl border border-border bg-surface">
+                      {orderedTopics.map(({ topic, depth }) => {
+                        const masteryMeta =
+                          MASTERY_STATUS_META[topic.mastery_status];
+                        const nextIndex =
+                          (MASTERY_ORDER.indexOf(topic.mastery_status) + 1) %
+                          MASTERY_ORDER.length;
+                        const nextMastery = MASTERY_ORDER[nextIndex];
+
+                        return (
+                          <li
+                            key={topic.id}
+                            style={{ paddingLeft: `${depth * 20 + 16}px` }}
+                            className="flex flex-wrap items-center justify-between gap-2 py-3 pr-4 text-sm"
+                          >
+                            <div className="min-w-0">
+                              <span
+                                className={
+                                  depth === 0
+                                    ? "font-semibold text-foreground"
+                                    : "text-foreground"
+                                }
+                              >
+                                {topic.code ? (
+                                  <span className="mr-1.5 font-mono text-xs font-semibold text-accent">
+                                    {topic.code}
+                                  </span>
+                                ) : null}
+                                {topic.title}
+                              </span>
+                            </div>
+
+                            <button
+                              type="button"
+                              onClick={() =>
+                                void updateTopicMastery(topic.id, nextMastery)
+                              }
+                              title="Clique para avançar o status de domínio"
+                              className={`shrink-0 rounded-md px-2.5 py-1 text-xs font-medium transition-opacity hover:opacity-85 ${masteryMeta.badgeClass}`}
+                            >
+                              {masteryMeta.label}
+                            </button>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  )}
+                </>
               )}
             </div>
           )}
@@ -862,6 +1025,14 @@ export function SubjectDetailView({ subjectId }: { subjectId: string }) {
           )}
         </div>
       </section>
+
+      <SyllabusImporterModal
+        open={importerOpen}
+        onClose={() => setImporterOpen(false)}
+        subject={subject}
+        links={links}
+        onImported={refreshData}
+      />
     </div>
   );
 }

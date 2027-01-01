@@ -341,6 +341,8 @@ function makeEvent(
     end_date,
     all_day: true,
     subject_id: null,
+    source: "institucional",
+    assessment_weight: null,
     google_event_id: null,
     google_calendar_id: null,
     last_calendar_sync_at: null,
@@ -881,14 +883,52 @@ export const EVENT_TYPE_META: Record<
   prova: {
     label: "Prova",
     badgeClass:
-      "bg-amber-50 text-amber-800 ring-1 ring-amber-200 dark:bg-amber-950/60 dark:text-amber-300 dark:ring-amber-800/70",
-    dotClass: "bg-amber-500 dark:bg-amber-400",
+      "bg-amber-50 text-amber-900 ring-1 ring-amber-300 dark:bg-amber-950/70 dark:text-amber-200 dark:ring-amber-800/70",
+    dotClass: "bg-amber-600 dark:bg-amber-400",
+  },
+  trabalho: {
+    label: "Trabalho",
+    badgeClass:
+      "bg-cyan-50 text-cyan-900 ring-1 ring-cyan-200 dark:bg-cyan-950/60 dark:text-cyan-200 dark:ring-cyan-800/70",
+    dotClass: "bg-cyan-600 dark:bg-cyan-400",
+  },
+  seminario: {
+    label: "Seminário",
+    badgeClass:
+      "bg-teal-50 text-teal-900 ring-1 ring-teal-300 dark:bg-teal-950/70 dark:text-teal-200 dark:ring-teal-800/70",
+    dotClass: "bg-teal-600 dark:bg-teal-400",
   },
   evento: {
     label: "Evento UFCSPA",
     badgeClass:
       "bg-emerald-50 text-emerald-800 ring-1 ring-emerald-200 dark:bg-emerald-950/60 dark:text-emerald-300 dark:ring-emerald-800/70",
     dotClass: "bg-emerald-600 dark:bg-emerald-400",
+  },
+};
+
+export const MASTERY_STATUS_META: Record<
+  "nao_iniciado" | "em_estudo" | "revisao" | "dominado",
+  { label: string; badgeClass: string }
+> = {
+  nao_iniciado: {
+    label: "Não iniciado",
+    badgeClass:
+      "bg-slate-100 text-slate-700 ring-1 ring-slate-200 dark:bg-slate-800/70 dark:text-slate-300 dark:ring-slate-700",
+  },
+  em_estudo: {
+    label: "Em estudo",
+    badgeClass:
+      "bg-blue-50 text-blue-800 ring-1 ring-blue-200 dark:bg-blue-950/60 dark:text-blue-300 dark:ring-blue-800/70",
+  },
+  revisao: {
+    label: "Em revisão",
+    badgeClass:
+      "bg-amber-50 text-amber-800 ring-1 ring-amber-200 dark:bg-amber-950/60 dark:text-amber-300 dark:ring-amber-800/70",
+  },
+  dominado: {
+    label: "Dominado",
+    badgeClass:
+      "bg-emerald-50 text-emerald-800 ring-1 ring-emerald-200 dark:bg-emerald-950/60 dark:text-emerald-300 dark:ring-emerald-800/70",
   },
 };
 
