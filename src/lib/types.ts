@@ -211,11 +211,14 @@ export interface GoogleCalendarSyncResponse {
   semesterCode: SemesterCode;
   created: number;
   updated: number;
+  skipped: number;
+  failed: number;
   total: number;
   syncedAt: string;
   syncedEvents: Array<{
     id: string;
     googleEventId: string;
   }>;
+  errors?: string[];
   error?: string;
 }

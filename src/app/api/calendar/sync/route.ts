@@ -7,6 +7,8 @@ import {
 import { requireAuthenticatedUser } from "@/lib/supabase/server";
 import type { CalendarEventType, SemesterCode } from "@/lib/types";
 
+export const maxDuration = 60;
+
 const syncRequestSchema = z.object({
   semesterCode: z.enum(["2027.1", "2027.2"]),
 });
@@ -19,6 +21,7 @@ interface SupabaseCalendarEventRow {
   start_date: string;
   end_date: string;
   all_day: boolean;
+  google_event_id: string | null;
 }
 
 export async function POST(request: Request) {
@@ -66,6 +69,8 @@ export async function POST(request: Request) {
         semesterCode,
         created: 0,
         updated: 0,
+        skipped: 0,
+        failed: 0,
         total: 0,
         syncedAt: new Date().toISOString(),
         syncedEvents: [],
@@ -80,7 +85,7 @@ export async function POST(request: Request) {
   const { data: dbEvents, error: eventsError } = await supabase
     .from("calendar_events")
     .select(
-      "id, title, description, event_type, start_date, end_date, all_day"
+      "id, title, description, event_type, start_date, end_date, all_day, google_event_id"
     )
     .eq("semester_id", semesterRow.id)
     .order("start_date", { ascending: true });
@@ -92,6 +97,8 @@ export async function POST(request: Request) {
         semesterCode,
         created: 0,
         updated: 0,
+        skipped: 0,
+        failed: 0,
         total: 0,
         syncedAt: new Date().toISOString(),
         syncedEvents: [],
@@ -112,37 +119,52 @@ export async function POST(request: Request) {
     end_date: e.end_date,
     all_day: e.all_day,
     semesterCode,
+    google_event_id: e.google_event_id,
   }));
 
   try {
-    const result = await syncEventsToGoogleCalendar(eventsToSync);
+    const result = await syncEventsToGoogleCalendar(eventsToSync, {
+      // Persiste google_event_id e last_calendar_sync_at incrementalmente a cada evento
+      onEventSynced: async ({ id, googleEventId, calendarId, syncedAt }) => {
+        await supabase
+          .from("calendar_events")
+          .update({
+            google_event_id: googleEventId,
+            google_calendar_id: calendarId,
+            last_calendar_sync_at: syncedAt,
+          })
+          .eq("id", id);
+      },
+    });
 
-    if (result.syncedEvents.length > 0) {
-      await Promise.all(
-        result.syncedEvents.map((item) =>
-          supabase
-            .from("calendar_events")
-            .update({
-              google_event_id: item.googleEventId,
-              google_calendar_id: result.calendarId,
-              last_calendar_sync_at: result.syncedAt,
-            })
-            .eq("id", item.id)
-        )
-      );
-    }
+    const hasTotalFailure =
+      result.failed > 0 &&
+      result.created === 0 &&
+      result.updated === 0 &&
+      result.skipped === 0;
 
     return NextResponse.json(
       {
-        ok: true,
+        ok: !hasTotalFailure,
         semesterCode,
         created: result.created,
         updated: result.updated,
+        skipped: result.skipped,
+        failed: result.failed,
         total: result.total,
         syncedAt: result.syncedAt,
         syncedEvents: result.syncedEvents,
+        ...(result.errors.length > 0
+          ? {
+              errors: result.errors,
+              error: result.errors[0],
+            }
+          : {}),
       },
-      { status: 200 }
+      {
+        status: hasTotalFailure ? 500 : 200,
+        headers: { "Cache-Control": "no-store" },
+      }
     );
   } catch (err) {
     const message =
@@ -155,12 +177,17 @@ export async function POST(request: Request) {
         semesterCode,
         created: 0,
         updated: 0,
-        total: 0,
+        skipped: 0,
+        failed: eventsToSync.length,
+        total: eventsToSync.length,
         syncedAt: new Date().toISOString(),
         syncedEvents: [],
         error: message,
       },
-      { status: 500 }
+      {
+        status: 500,
+        headers: { "Cache-Control": "no-store" },
+      }
     );
   }
 }

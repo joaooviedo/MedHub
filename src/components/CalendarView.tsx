@@ -77,9 +77,15 @@ export function CalendarView() {
   // Estado da sincronização
   const [syncing, setSyncing] = useState(false);
   const [syncFeedback, setSyncFeedback] = useState<{
-    kind: "success" | "error";
+    kind: "success" | "warning" | "error";
     title: string;
     detail: string;
+    counts?: {
+      created: number;
+      updated: number;
+      skipped: number;
+      failed: number;
+    };
   } | null>(null);
 
   useEffect(() => {
@@ -169,6 +175,18 @@ export function CalendarView() {
       });
 
       const json = (await response.json()) as GoogleCalendarSyncResponse;
+
+      if (json.syncedEvents?.length) {
+        markEventsSynced(json.syncedEvents, json.syncedAt);
+      }
+
+      const counts = {
+        created: json.created ?? 0,
+        updated: json.updated ?? 0,
+        skipped: json.skipped ?? 0,
+        failed: json.failed ?? 0,
+      };
+
       if (!response.ok || !json.ok) {
         setSyncFeedback({
           kind: "error",
@@ -176,15 +194,33 @@ export function CalendarView() {
           detail:
             json.error ??
             "Verifique se as credenciais da Service Account e permissões da agenda estão corretas.",
+          counts,
         });
         return;
       }
 
-      markEventsSynced(json.syncedEvents, json.syncedAt);
+      const summaryParts = [
+        `${counts.created} criado(s)`,
+        `${counts.updated} atualizado(s)`,
+        `${counts.skipped} já sincronizado(s)`,
+        `${counts.failed} com falha`,
+      ];
+
+      if (counts.failed > 0) {
+        setSyncFeedback({
+          kind: "warning",
+          title: `Sincronização parcial de ${activeSemesterCode.replace(".", "/")}`,
+          detail: `${summaryParts.join(" · ")}. Os eventos já enviados foram salvos — clique novamente para concluir os pendentes.${json.error ? ` Detalhe: ${json.error}` : ""}`,
+          counts,
+        });
+        return;
+      }
+
       setSyncFeedback({
         kind: "success",
         title: `Sincronização de ${activeSemesterCode.replace(".", "/")} concluída`,
-        detail: `${json.created} evento(s) criado(s) e ${json.updated} atualizado(s) de um total de ${json.total} eventos do semestre.`,
+        detail: `${summaryParts.join(" · ")} (total: ${json.total} eventos).`,
+        counts,
       });
     } catch {
       setSyncFeedback({
@@ -363,7 +399,9 @@ export function CalendarView() {
           className={`flex items-start gap-3 rounded-2xl border p-4 text-sm ${
             syncFeedback.kind === "success"
               ? "border-emerald-300 bg-emerald-50/80 text-emerald-950 dark:border-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-100"
-              : "border-rose-300 bg-rose-50/80 text-rose-950 dark:border-rose-800 dark:bg-rose-950/40 dark:text-rose-100"
+              : syncFeedback.kind === "warning"
+                ? "border-amber-300 bg-amber-50/80 text-amber-950 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-100"
+                : "border-rose-300 bg-rose-50/80 text-rose-950 dark:border-rose-800 dark:bg-rose-950/40 dark:text-rose-100"
           }`}
         >
           {syncFeedback.kind === "success" ? (
@@ -373,13 +411,33 @@ export function CalendarView() {
             />
           ) : (
             <AlertCircle
-              className="mt-0.5 h-5 w-5 shrink-0 text-rose-600 dark:text-rose-400"
+              className={`mt-0.5 h-5 w-5 shrink-0 ${
+                syncFeedback.kind === "warning"
+                  ? "text-amber-600 dark:text-amber-400"
+                  : "text-rose-600 dark:text-rose-400"
+              }`}
               aria-hidden="true"
             />
           )}
-          <div className="space-y-0.5">
+          <div className="space-y-1.5">
             <p className="font-semibold">{syncFeedback.title}</p>
             <p className="text-xs opacity-90">{syncFeedback.detail}</p>
+            {syncFeedback.counts && (
+              <div className="flex flex-wrap gap-1.5 pt-1 font-mono text-[11px]">
+                <span className="rounded-md bg-surface/80 px-2 py-0.5 font-semibold text-foreground ring-1 ring-border/70">
+                  Criados: {syncFeedback.counts.created}
+                </span>
+                <span className="rounded-md bg-surface/80 px-2 py-0.5 font-semibold text-foreground ring-1 ring-border/70">
+                  Atualizados: {syncFeedback.counts.updated}
+                </span>
+                <span className="rounded-md bg-surface/80 px-2 py-0.5 font-semibold text-foreground ring-1 ring-border/70">
+                  Inalterados: {syncFeedback.counts.skipped}
+                </span>
+                <span className="rounded-md bg-surface/80 px-2 py-0.5 font-semibold text-foreground ring-1 ring-border/70">
+                  Falhas: {syncFeedback.counts.failed}
+                </span>
+              </div>
+            )}
           </div>
         </div>
       )}
