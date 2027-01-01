@@ -21,17 +21,17 @@ export default function RootLayout({
   return (
     <html lang="pt-BR" className="h-full antialiased">
       <body className="min-h-full flex flex-col bg-background text-foreground font-sans selection:bg-accent-soft selection:text-accent-strong">
-        <MedHubProvider>
-          <Suspense
-            fallback={
-              <div className="flex min-h-screen items-center justify-center bg-background text-sm text-foreground-muted">
-                Carregando MedHub…
-              </div>
-            }
-          >
+        <Suspense
+          fallback={
+            <div className="flex min-h-screen items-center justify-center bg-background text-sm text-foreground-muted">
+              Carregando MedHub…
+            </div>
+          }
+        >
+          <MedHubProvider>
             <AppShell>{children}</AppShell>
-          </Suspense>
-        </MedHubProvider>
+          </MedHubProvider>
+        </Suspense>
       </body>
     </html>
   );

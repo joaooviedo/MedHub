@@ -8,6 +8,7 @@ import React, {
   useMemo,
   useState,
 } from "react";
+import { usePathname, useRouter } from "next/navigation";
 import { INITIAL_MEDHUB_DATA, SEMESTER_IDS } from "./mock-data";
 import {
   getSupabaseBrowserClient,
@@ -46,6 +47,8 @@ export interface AddClassInput {
 interface MedHubContextValue {
   storageMode: "supabase" | "local";
   hydrated: boolean;
+  userEmail: string | null;
+  authError: string | null;
   data: MedHubDataSnapshot;
   activeSemesterCode: SemesterCode;
   activeSemester: Semester;
@@ -76,6 +79,7 @@ interface MedHubContextValue {
     syncedAt: string
   ) => void;
   resetLocalState: () => void;
+  signOut: () => Promise<void>;
 }
 
 const MedHubContext = createContext<MedHubContextValue | null>(null);
@@ -88,6 +92,24 @@ function generateLocalUuid(): string {
     return crypto.randomUUID();
   }
   return `local-${Date.now()}-${Math.floor(Math.random() * 1_000_000)}`;
+}
+
+function isAuthOrRlsError(
+  err: { code?: string; message?: string } | null | undefined,
+  status?: number
+): boolean {
+  if (!err && status !== 401 && status !== 403) return false;
+  if (status === 401 || status === 403) return true;
+  const code = err?.code ?? "";
+  const msg = (err?.message ?? "").toLowerCase();
+  return (
+    code === "42501" ||
+    code === "PGRST301" ||
+    msg.includes("permission denied") ||
+    msg.includes("row-level security") ||
+    msg.includes("jwt") ||
+    msg.includes("not authenticated")
+  );
 }
 
 function readLocalState(): PersistedState | null {
@@ -129,105 +151,238 @@ function writeLocalState(state: PersistedState): void {
 }
 
 export function MedHubProvider({ children }: { children: React.ReactNode }) {
+  const router = useRouter();
+  const pathname = usePathname();
   const supabaseEnabled = isSupabaseConfigured();
+
   const [storageMode, setStorageMode] = useState<"supabase" | "local">(
     supabaseEnabled ? "supabase" : "local"
   );
   const [hydrated, setHydrated] = useState(false);
+  const [userEmail, setUserEmail] = useState<string | null>(null);
+  const [authError, setAuthError] = useState<string | null>(null);
   const [activeSemesterCode, setActiveSemesterCodeState] =
     useState<SemesterCode>("2027.1");
   const [data, setData] = useState<MedHubDataSnapshot>(INITIAL_MEDHUB_DATA);
 
-  // Carrega dados do Supabase (quando configurado) ou do localStorage
-  useEffect(() => {
-    let cancelled = false;
+  const fetchHydrationResult = useCallback(async () => {
+    const supabase = getSupabaseBrowserClient();
 
-    async function hydrate() {
-      const supabase = getSupabaseBrowserClient();
-
-      if (supabase) {
-        try {
-          const [
-            semestersRes,
-            subjectsRes,
-            subjectSemestersRes,
-            eventsRes,
-            topicsRes,
-            classesRes,
-            reviewsRes,
-          ] = await Promise.all([
-            supabase.from("semesters").select("*").order("code"),
-            supabase.from("subjects").select("*").order("code"),
-            supabase.from("subject_semesters").select("*"),
-            supabase.from("calendar_events").select("*").order("start_date"),
-            supabase.from("syllabus_topics").select("*").order("sort_order"),
-            supabase
-              .from("classes")
-              .select("*")
-              .order("scheduled_at", { ascending: false }),
-            supabase.from("review_items").select("*").order("due_date"),
-          ]);
-
-          if (
-            !cancelled &&
-            !semestersRes.error &&
-            semestersRes.data &&
-            semestersRes.data.length > 0 &&
-            !subjectsRes.error &&
-            subjectsRes.data &&
-            subjectsRes.data.length > 0 &&
-            !subjectSemestersRes.error &&
-            !eventsRes.error
-          ) {
-            const loadedSemesters = semestersRes.data as Semester[];
-            const active =
-              loadedSemesters.find((s) => s.is_active)?.code ?? "2027.1";
-            setData({
-              semesters: loadedSemesters,
-              subjects: subjectsRes.data as Subject[],
-              subjectSemesters:
-                (subjectSemestersRes.data as SubjectSemester[]) ?? [],
-              calendarEvents:
-                (eventsRes.data as MedHubDataSnapshot["calendarEvents"]) ?? [],
-              syllabusTopics:
-                (topicsRes.data as MedHubDataSnapshot["syllabusTopics"]) ?? [],
-              classes: (classesRes.data as ClassSession[]) ?? [],
-              reviewItems:
-                (reviewsRes.data as MedHubDataSnapshot["reviewItems"]) ?? [],
-            });
-            setActiveSemesterCodeState(active);
-            setStorageMode("supabase");
-            setHydrated(true);
-            return;
-          }
-        } catch {
-          // Fallback automático para modo local apenas se offline ou sem seed no Supabase
-        }
-      }
-
-      if (!cancelled) {
-        const local = readLocalState();
-        if (local) {
-          setData(local.data);
-          setActiveSemesterCodeState(local.activeSemesterCode);
-        }
-        setStorageMode("local");
-        setHydrated(true);
-      }
+    if (!supabase) {
+      const local = readLocalState();
+      return {
+        kind: "local" as const,
+        data: local?.data ?? INITIAL_MEDHUB_DATA,
+        activeSemesterCode: local?.activeSemesterCode ?? ("2027.1" as SemesterCode),
+      };
     }
 
-    void hydrate();
+    try {
+      const {
+        data: { user },
+        error: userError,
+      } = await supabase.auth.getUser();
 
+      // Nunca cai silenciosamente no mock quando o erro for falta de autenticação
+      if (userError || !user) {
+        return {
+          kind: "unauthenticated" as const,
+        };
+      }
+
+      const [
+        semestersRes,
+        subjectsRes,
+        subjectSemestersRes,
+        eventsRes,
+        topicsRes,
+        classesRes,
+        reviewsRes,
+      ] = await Promise.all([
+        supabase.from("semesters").select("*").order("code"),
+        supabase.from("subjects").select("*").order("code"),
+        supabase.from("subject_semesters").select("*"),
+        supabase.from("calendar_events").select("*").order("start_date"),
+        supabase.from("syllabus_topics").select("*").order("sort_order"),
+        supabase
+          .from("classes")
+          .select("*")
+          .order("scheduled_at", { ascending: false }),
+        supabase.from("review_items").select("*").order("due_date"),
+      ]);
+
+      const coreResponses = [
+        semestersRes,
+        subjectsRes,
+        subjectSemestersRes,
+        eventsRes,
+      ];
+      const authFailure = coreResponses.find((r) =>
+        isAuthOrRlsError(r.error, r.status)
+      );
+
+      if (authFailure) {
+        return {
+          kind: "auth_error" as const,
+          userEmail: user.email ?? null,
+          error: `Sessão sem permissão/RLS no Supabase: ${authFailure.error?.message ?? "acesso negado."}`,
+        };
+      }
+
+      if (
+        !semestersRes.error &&
+        semestersRes.data &&
+        semestersRes.data.length > 0 &&
+        !subjectsRes.error &&
+        subjectsRes.data &&
+        subjectsRes.data.length > 0 &&
+        !subjectSemestersRes.error &&
+        !eventsRes.error
+      ) {
+        const loadedSemesters = semestersRes.data as Semester[];
+        const active =
+          loadedSemesters.find((s) => s.is_active)?.code ?? "2027.1";
+        return {
+          kind: "supabase" as const,
+          userEmail: user.email ?? null,
+          activeSemesterCode: active,
+          data: {
+            semesters: loadedSemesters,
+            subjects: subjectsRes.data as Subject[],
+            subjectSemesters:
+              (subjectSemestersRes.data as SubjectSemester[]) ?? [],
+            calendarEvents:
+              (eventsRes.data as MedHubDataSnapshot["calendarEvents"]) ?? [],
+            syllabusTopics:
+              (topicsRes.data as MedHubDataSnapshot["syllabusTopics"]) ?? [],
+            classes: (classesRes.data as ClassSession[]) ?? [],
+            reviewItems:
+              (reviewsRes.data as MedHubDataSnapshot["reviewItems"]) ?? [],
+          },
+        };
+      }
+
+      const firstError = coreResponses.find((r) => r.error)?.error;
+      return {
+        kind: "auth_error" as const,
+        userEmail: user.email ?? null,
+        error: firstError
+          ? `Não foi possível carregar os dados do Supabase: ${firstError.message}`
+          : "Nenhum dado encontrado no Supabase. Verifique se o seed foi executado.",
+      };
+    } catch {
+      // Fallback para localStorage apenas em indisponibilidade real de rede offline
+      if (typeof navigator !== "undefined" && !navigator.onLine) {
+        const local = readLocalState();
+        return {
+          kind: "local" as const,
+          data: local?.data ?? INITIAL_MEDHUB_DATA,
+          activeSemesterCode: local?.activeSemesterCode ?? ("2027.1" as SemesterCode),
+        };
+      }
+      return {
+        kind: "auth_error" as const,
+        userEmail: null,
+        error:
+          "Falha de comunicação com o Supabase. Verifique sua conexão e recarregue a página.",
+      };
+    }
+  }, []);
+
+  const applyHydrationResult = useCallback(
+    (result: Awaited<ReturnType<typeof fetchHydrationResult>>) => {
+      if (result.kind === "local") {
+        setData(result.data);
+        setActiveSemesterCodeState(result.activeSemesterCode);
+        setStorageMode("local");
+        setAuthError(null);
+        setHydrated(true);
+        return;
+      }
+
+      if (result.kind === "unauthenticated") {
+        setUserEmail(null);
+        setStorageMode("supabase");
+        setAuthError(null);
+        setHydrated(true);
+        if (pathname !== "/login") {
+          router.replace("/login");
+        }
+        return;
+      }
+
+      if (result.kind === "auth_error") {
+        setUserEmail(result.userEmail);
+        setStorageMode("supabase");
+        setAuthError(result.error);
+        setHydrated(true);
+        return;
+      }
+
+      setUserEmail(result.userEmail);
+      setData(result.data);
+      setActiveSemesterCodeState(result.activeSemesterCode);
+      setStorageMode("supabase");
+      setAuthError(null);
+      setHydrated(true);
+    },
+    [pathname, router]
+  );
+
+  useEffect(() => {
+    let cancelled = false;
+    void fetchHydrationResult().then((result) => {
+      if (!cancelled) {
+        applyHydrationResult(result);
+      }
+    });
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [fetchHydrationResult, applyHydrationResult]);
 
-  // Persiste alterações no localStorage quando em modo local
+  // Reage automaticamente a login/logout via @supabase/ssr
+  useEffect(() => {
+    const supabase = getSupabaseBrowserClient();
+    if (!supabase) return;
+
+    const {
+      data: { subscription },
+    } = supabase.auth.onAuthStateChange((event, session) => {
+      if (event === "SIGNED_IN" || event === "TOKEN_REFRESHED") {
+        setUserEmail(session?.user?.email ?? null);
+        void fetchHydrationResult().then(applyHydrationResult);
+      } else if (event === "SIGNED_OUT") {
+        setUserEmail(null);
+        setAuthError(null);
+        if (pathname !== "/login") {
+          router.replace("/login");
+          router.refresh();
+        }
+      }
+    });
+
+    return () => {
+      subscription.unsubscribe();
+    };
+  }, [fetchHydrationResult, applyHydrationResult, pathname, router]);
+
+  // Persiste alterações no localStorage apenas quando explicitamente em modo local
   useEffect(() => {
     if (!hydrated || storageMode !== "local") return;
     writeLocalState({ activeSemesterCode, data });
   }, [activeSemesterCode, data, hydrated, storageMode]);
+
+  const signOut = useCallback(async () => {
+    const supabase = getSupabaseBrowserClient();
+    if (supabase) {
+      await supabase.auth.signOut();
+    }
+    setUserEmail(null);
+    setAuthError(null);
+    router.replace("/login");
+    router.refresh();
+  }, [router]);
 
   const setActiveSemesterCode = useCallback(
     (code: SemesterCode) => {
@@ -432,14 +587,18 @@ export function MedHubProvider({ children }: { children: React.ReactNode }) {
           .select("*")
           .single();
 
-        if (!error && inserted) {
-          const saved = inserted as ClassSession;
-          setData((prev) => ({
-            ...prev,
-            classes: [saved, ...prev.classes],
-          }));
-          return saved;
+        if (error) {
+          throw new Error(
+            `Não foi possível salvar a aula no Supabase: ${error.message}`
+          );
         }
+
+        const saved = inserted as ClassSession;
+        setData((prev) => ({
+          ...prev,
+          classes: [saved, ...prev.classes],
+        }));
+        return saved;
       }
 
       setData((prev) => ({
@@ -517,6 +676,8 @@ export function MedHubProvider({ children }: { children: React.ReactNode }) {
     () => ({
       storageMode,
       hydrated,
+      userEmail,
+      authError,
       data,
       activeSemesterCode,
       activeSemester,
@@ -532,10 +693,13 @@ export function MedHubProvider({ children }: { children: React.ReactNode }) {
       deleteClassSession,
       markEventsSynced,
       resetLocalState,
+      signOut,
     }),
     [
       storageMode,
       hydrated,
+      userEmail,
+      authError,
       data,
       activeSemesterCode,
       activeSemester,
@@ -551,6 +715,7 @@ export function MedHubProvider({ children }: { children: React.ReactNode }) {
       deleteClassSession,
       markEventsSynced,
       resetLocalState,
+      signOut,
     ]
   );
 

@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { createClient } from "@supabase/supabase-js";
+import { requireAuthenticatedUser } from "@/lib/supabase/server";
 
 const SUPABASE_TIMEOUT_MS = 8_000;
 
@@ -12,6 +12,7 @@ interface SupabaseStatusCounts {
 
 interface SupabaseStatusResponse {
   connected: boolean;
+  userEmail?: string | null;
   counts?: SupabaseStatusCounts;
   error?: string;
 }
@@ -51,35 +52,15 @@ function formatSupabaseError(
 }
 
 export async function GET() {
-  const url = process.env.NEXT_PUBLIC_SUPABASE_URL?.trim();
-  const anonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY?.trim();
+  const auth = await requireAuthenticatedUser({
+    timeoutMs: SUPABASE_TIMEOUT_MS,
+  });
 
-  const missing: string[] = [];
-  if (!url) missing.push("NEXT_PUBLIC_SUPABASE_URL");
-  if (!anonKey) missing.push("NEXT_PUBLIC_SUPABASE_ANON_KEY");
-
-  if (missing.length > 0) {
-    const body: SupabaseStatusResponse = {
-      connected: false,
-      error: `Variáveis de ambiente ausentes: ${missing.join(", ")}.`,
-    };
-    return NextResponse.json(body, {
-      status: 200,
-      headers: { "Cache-Control": "no-store" },
-    });
+  if (!auth.ok) {
+    return auth.response;
   }
 
-  const supabase = createClient(url!, anonKey!, {
-    auth: { persistSession: false },
-    global: {
-      fetch: (input, init) =>
-        fetch(input, {
-          ...init,
-          cache: "no-store",
-          signal: AbortSignal.timeout(SUPABASE_TIMEOUT_MS),
-        }),
-    },
-  });
+  const { supabase, user } = auth;
 
   try {
     const [semestersRes, subjectsRes, subjectSemestersRes, calendarEventsRes] =
@@ -107,6 +88,7 @@ export async function GET() {
       if (res.error) {
         const body: SupabaseStatusResponse = {
           connected: false,
+          userEmail: user.email ?? null,
           error: formatSupabaseError(table, res.error, res.status),
         };
         return NextResponse.json(body, {
@@ -125,6 +107,7 @@ export async function GET() {
 
     const body: SupabaseStatusResponse = {
       connected: true,
+      userEmail: user.email ?? null,
       counts,
     };
 
@@ -141,6 +124,7 @@ export async function GET() {
 
     const body: SupabaseStatusResponse = {
       connected: false,
+      userEmail: user.email ?? null,
       error: isTimeout
         ? "Tempo limite de 8s excedido ao conectar ao Supabase."
         : err instanceof Error

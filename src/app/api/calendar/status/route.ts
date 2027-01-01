@@ -1,7 +1,13 @@
 import { NextResponse } from "next/server";
 import { checkGoogleCalendarStatus } from "@/lib/google-calendar";
+import { requireAuthenticatedUser } from "@/lib/supabase/server";
 
 export async function GET() {
+  const auth = await requireAuthenticatedUser();
+  if (!auth.ok) {
+    return auth.response;
+  }
+
   try {
     const status = await checkGoogleCalendarStatus();
     return NextResponse.json(status, {

@@ -4,8 +4,7 @@ import {
   syncEventsToGoogleCalendar,
   type SyncableCalendarEvent,
 } from "@/lib/google-calendar";
-import { MOCK_CALENDAR_EVENTS, SEMESTER_IDS } from "@/lib/mock-data";
-import { getSupabaseServerClient } from "@/lib/supabase/server";
+import { requireAuthenticatedUser } from "@/lib/supabase/server";
 import type { CalendarEventType, SemesterCode } from "@/lib/types";
 
 const syncRequestSchema = z.object({
@@ -23,6 +22,13 @@ interface SupabaseCalendarEventRow {
 }
 
 export async function POST(request: Request) {
+  const auth = await requireAuthenticatedUser({ timeoutMs: 8_000 });
+  if (!auth.ok) {
+    return auth.response;
+  }
+
+  const { supabase } = auth;
+
   let parsedBody: z.infer<typeof syncRequestSchema>;
   try {
     const raw = await request.json();
@@ -46,63 +52,72 @@ export async function POST(request: Request) {
   }
 
   const semesterCode: SemesterCode = parsedBody.semesterCode;
-  const supabase = getSupabaseServerClient();
 
-  let eventsToSync: SyncableCalendarEvent[] = [];
+  const { data: semesterRow, error: semesterError } = await supabase
+    .from("semesters")
+    .select("id")
+    .eq("code", semesterCode)
+    .maybeSingle();
 
-  if (supabase) {
-    const { data: semesterRow, error: semesterError } = await supabase
-      .from("semesters")
-      .select("id")
-      .eq("code", semesterCode)
-      .maybeSingle();
-
-    if (!semesterError && semesterRow?.id) {
-      const { data: dbEvents, error: eventsError } = await supabase
-        .from("calendar_events")
-        .select(
-          "id, title, description, event_type, start_date, end_date, all_day"
-        )
-        .eq("semester_id", semesterRow.id)
-        .order("start_date", { ascending: true });
-
-      if (!eventsError && dbEvents && dbEvents.length > 0) {
-        eventsToSync = (dbEvents as SupabaseCalendarEventRow[]).map((e) => ({
-          id: e.id,
-          title: e.title,
-          description: e.description,
-          event_type: e.event_type,
-          start_date: e.start_date,
-          end_date: e.end_date,
-          all_day: e.all_day,
-          semesterCode,
-        }));
-      }
-    }
+  if (semesterError || !semesterRow?.id) {
+    return NextResponse.json(
+      {
+        ok: false,
+        semesterCode,
+        created: 0,
+        updated: 0,
+        total: 0,
+        syncedAt: new Date().toISOString(),
+        syncedEvents: [],
+        error:
+          semesterError?.message ??
+          `Semestre ${semesterCode} não encontrado no Supabase.`,
+      },
+      { status: 500 }
+    );
   }
 
-  // Fallback para o espelho oficial do seed 2027 quando Supabase não está configurado ou vazio
-  if (eventsToSync.length === 0) {
-    const targetSemesterId = SEMESTER_IDS[semesterCode];
-    eventsToSync = MOCK_CALENDAR_EVENTS.filter(
-      (event) => event.semester_id === targetSemesterId
-    ).map((event) => ({
-      id: event.id,
-      title: event.title,
-      description: event.description,
-      event_type: event.event_type,
-      start_date: event.start_date,
-      end_date: event.end_date,
-      all_day: event.all_day,
-      semesterCode,
-    }));
+  const { data: dbEvents, error: eventsError } = await supabase
+    .from("calendar_events")
+    .select(
+      "id, title, description, event_type, start_date, end_date, all_day"
+    )
+    .eq("semester_id", semesterRow.id)
+    .order("start_date", { ascending: true });
+
+  if (eventsError) {
+    return NextResponse.json(
+      {
+        ok: false,
+        semesterCode,
+        created: 0,
+        updated: 0,
+        total: 0,
+        syncedAt: new Date().toISOString(),
+        syncedEvents: [],
+        error: `Falha ao carregar eventos do Supabase: ${eventsError.message}`,
+      },
+      { status: 500 }
+    );
   }
+
+  const eventsToSync: SyncableCalendarEvent[] = (
+    (dbEvents as SupabaseCalendarEventRow[]) ?? []
+  ).map((e) => ({
+    id: e.id,
+    title: e.title,
+    description: e.description,
+    event_type: e.event_type,
+    start_date: e.start_date,
+    end_date: e.end_date,
+    all_day: e.all_day,
+    semesterCode,
+  }));
 
   try {
     const result = await syncEventsToGoogleCalendar(eventsToSync);
 
-    // Atualiza os metadados de sincronização no Supabase quando disponível
-    if (supabase && result.syncedEvents.length > 0) {
+    if (result.syncedEvents.length > 0) {
       await Promise.all(
         result.syncedEvents.map((item) =>
           supabase
