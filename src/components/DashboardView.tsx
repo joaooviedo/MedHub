@@ -12,6 +12,7 @@ import {
   Layers,
   Sparkles,
 } from "lucide-react";
+import { IntegrationsStatusCard } from "@/components/IntegrationsStatusCard";
 import { useMedHub } from "@/lib/medhub-store";
 import {
   diffDaysFromToday,
@@ -197,7 +198,29 @@ export function DashboardView() {
     });
   }, [offerings]);
 
-  const totalClassesLogged = data.classes.length;
+  const classSummaryStats = useMemo(() => {
+    let resumidas = 0;
+    let planejadas = 0;
+    let assistidas = 0;
+
+    for (const cls of data.classes) {
+      if (cls.status === "resumida") resumidas += 1;
+      else if (cls.status === "assistida") assistidas += 1;
+      else planejadas += 1;
+    }
+
+    const total = data.classes.length;
+    const pctResumidas = total > 0 ? Math.round((resumidas / total) * 100) : 0;
+
+    return {
+      total,
+      resumidas,
+      planejadas,
+      assistidas,
+      pctResumidas,
+      notionNotesCount: data.notionNotes.length,
+    };
+  }, [data.classes, data.notionNotes.length]);
 
   return (
     <div className="flex flex-col gap-6 sm:gap-8">
@@ -331,25 +354,49 @@ export function DashboardView() {
           </p>
         </article>
 
-        {/* Aulas e revisões */}
+        {/* Aulas resumidas vs. planejadas e revisões */}
         <article className="flex flex-col justify-between rounded-2xl border border-border bg-surface p-5 shadow-xs">
           <div className="flex items-center justify-between">
             <span className="text-xs font-semibold uppercase tracking-wider text-foreground-muted">
-              Acompanhamento
+              Aulas & Resumos
             </span>
             <Layers className="h-4 w-4 text-accent" aria-hidden="true" />
           </div>
-          <div className="mt-3 space-y-2">
-            <div className="flex items-baseline justify-between">
-              <span className="text-sm text-foreground-muted">
-                Aulas registradas
+          <div className="mt-3 space-y-2.5">
+            <div className="flex items-baseline justify-between gap-2">
+              <span className="text-xs font-medium text-foreground-muted">
+                Resumidas vs. Planejadas
               </span>
-              <span className="text-xl font-semibold text-foreground">
-                {totalClassesLogged}
+              <span className="font-mono text-sm font-semibold text-foreground">
+                <span className="text-accent">{classSummaryStats.resumidas}</span>
+                <span className="mx-1 text-foreground-muted">/</span>
+                <span>{classSummaryStats.planejadas}</span>
               </span>
             </div>
-            <div className="flex items-baseline justify-between">
-              <span className="text-sm text-foreground-muted">
+
+            <div className="h-1.5 w-full overflow-hidden rounded-full bg-surface-muted">
+              <div
+                className="h-full rounded-full bg-accent transition-all"
+                style={{ width: `${classSummaryStats.pctResumidas}%` }}
+              />
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+              <span className="rounded-md bg-emerald-50 px-2 py-0.5 font-medium text-emerald-800 ring-1 ring-emerald-200 dark:bg-emerald-950/60 dark:text-emerald-300 dark:ring-emerald-800/70">
+                {classSummaryStats.resumidas} resumidas
+              </span>
+              <span className="rounded-md bg-surface-muted px-2 py-0.5 font-medium text-foreground-muted">
+                {classSummaryStats.planejadas} planejadas
+              </span>
+              {classSummaryStats.assistidas > 0 && (
+                <span className="rounded-md bg-sky-50 px-2 py-0.5 font-medium text-sky-800 dark:bg-sky-950/60 dark:text-sky-300">
+                  {classSummaryStats.assistidas} assistidas
+                </span>
+              )}
+            </div>
+
+            <div className="flex items-baseline justify-between border-t border-border/60 pt-2">
+              <span className="text-xs text-foreground-muted">
                 Planos de ensino
               </span>
               <span
@@ -365,13 +412,16 @@ export function DashboardView() {
           </div>
           <Link
             href="/materias"
-            className="mt-4 inline-flex items-center gap-1.5 text-xs font-medium text-accent hover:underline"
+            className="mt-3 inline-flex items-center gap-1.5 text-xs font-medium text-accent hover:underline"
           >
-            Ajustar grade e importar planos
+            Gerenciar aulas e resumos
             <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
           </Link>
         </article>
       </section>
+
+      {/* Card compacto de status das integrações */}
+      <IntegrationsStatusCard />
 
       {/* Próximas Provas e Trabalhos */}
       <section

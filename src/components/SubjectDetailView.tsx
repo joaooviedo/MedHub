@@ -5,19 +5,26 @@ import { useMemo, useState } from "react";
 import {
   ArrowLeft,
   BookMarked,
+  BookOpenText,
   Brain,
   CalendarCheck2,
   CalendarClock,
   Check,
   CheckCircle2,
   Clock,
+  ExternalLink,
+  FilePlus2,
   FileUp,
+  Loader2,
   Pencil,
   Plus,
+  RefreshCw,
   Repeat,
   Trash2,
   X,
 } from "lucide-react";
+import { NotionSummaryDrawer } from "@/components/NotionSummaryDrawer";
+import { NotionTemplateModal } from "@/components/NotionTemplateModal";
 import { SyllabusImporterModal } from "@/components/SyllabusImporterModal";
 import { useMedHub } from "@/lib/medhub-store";
 import {
@@ -31,11 +38,14 @@ import {
   WEEKDAY_FULL,
 } from "@/lib/mock-data";
 import type {
+  ClassSession,
   ClassStatus,
   ClassType,
   EnrollmentStatus,
   MasteryStatus,
+  NotionNote,
   SyllabusTopic,
+  SyncClassNotionResponse,
   WeeklyScheduleSlot,
 } from "@/lib/types";
 
@@ -111,6 +121,7 @@ export function SubjectDetailView({ subjectId }: { subjectId: string }) {
     updateClassStatus,
     deleteClassSession,
     updateTopicMastery,
+    upsertNotionNote,
     refreshData,
   } = useMedHub();
 
@@ -122,6 +133,20 @@ export function SubjectDetailView({ subjectId }: { subjectId: string }) {
 
   const [activeTab, setActiveTab] = useState<ActiveTab>("aulas");
   const [importerOpen, setImporterOpen] = useState(false);
+
+  // Estado da integração com Notion por aula
+  const [templateModalClass, setTemplateModalClass] =
+    useState<ClassSession | null>(null);
+  const [summaryDrawerClassId, setSummaryDrawerClassId] = useState<
+    string | null
+  >(null);
+  const [syncingClassId, setSyncingClassId] = useState<string | null>(null);
+  const [notionFeedbackByClass, setNotionFeedbackByClass] = useState<
+    Record<
+      string,
+      { type: "success" | "neutral" | "error"; message: string } | undefined
+    >
+  >({});
 
   // Edição inline de horário por semestre vinculado
   const [editingLinkId, setEditingLinkId] = useState<string | null>(null);
@@ -241,6 +266,98 @@ export function SubjectDetailView({ subjectId }: { subjectId: string }) {
         .sort((a, b) => a.due_date.localeCompare(b.due_date)),
     [data.reviewItems, subjectId]
   );
+
+  const notionNoteByClassId = useMemo(() => {
+    const map = new Map<string, NotionNote>();
+    for (const note of data.notionNotes) {
+      if (note.class_id && !map.has(note.class_id)) {
+        map.set(note.class_id, note);
+      }
+    }
+    return map;
+  }, [data.notionNotes]);
+
+  const summaryDrawerClass = useMemo(
+    () =>
+      summaryDrawerClassId
+        ? subjectClasses.find((c) => c.id === summaryDrawerClassId) ?? null
+        : null,
+    [subjectClasses, summaryDrawerClassId]
+  );
+
+  const summaryDrawerNote = summaryDrawerClassId
+    ? notionNoteByClassId.get(summaryDrawerClassId) ?? null
+    : null;
+
+  const handleSyncNotion = async (classId: string) => {
+    setSyncingClassId(classId);
+    setNotionFeedbackByClass((prev) => ({ ...prev, [classId]: undefined }));
+
+    try {
+      const response = await fetch(`/api/classes/${classId}/notion/sync`, {
+        method: "POST",
+      });
+      const payload = (await response.json()) as SyncClassNotionResponse;
+
+      if (!response.ok || !payload.ok || !payload.note) {
+        setNotionFeedbackByClass((prev) => ({
+          ...prev,
+          [classId]: {
+            type: "error",
+            message:
+              payload.error ?? "Não foi possível sincronizar com o Notion.",
+          },
+        }));
+        return;
+      }
+
+      upsertNotionNote(payload.note, payload.classStatus);
+
+      if (payload.changed && payload.updatedClassStatus) {
+        setNotionFeedbackByClass((prev) => ({
+          ...prev,
+          [classId]: {
+            type: "success",
+            message: "Resumo atualizado · Aula marcada como Resumida.",
+          },
+        }));
+      } else if (payload.changed) {
+        setNotionFeedbackByClass((prev) => ({
+          ...prev,
+          [classId]: {
+            type: "success",
+            message: "Resumo atualizado do Notion.",
+          },
+        }));
+      } else if (payload.updatedClassStatus) {
+        setNotionFeedbackByClass((prev) => ({
+          ...prev,
+          [classId]: {
+            type: "success",
+            message: "Sem novas alterações · Aula marcada como Resumida.",
+          },
+        }));
+      } else {
+        setNotionFeedbackByClass((prev) => ({
+          ...prev,
+          [classId]: {
+            type: "neutral",
+            message: "Sem alterações desde a última sincronização.",
+          },
+        }));
+      }
+    } catch {
+      setNotionFeedbackByClass((prev) => ({
+        ...prev,
+        [classId]: {
+          type: "error",
+          message: "Falha de rede ao sincronizar com o Notion.",
+        },
+      }));
+    } finally {
+      setSyncingClassId(null);
+    }
+  };
 
   if (!subject) {
     return (
@@ -764,65 +881,165 @@ export function SubjectDetailView({ subjectId }: { subjectId: string }) {
                   </div>
                 ) : (
                   <ul className="space-y-3">
-                    {subjectClasses.map((item) => (
-                      <li
-                        key={item.id}
-                        className="rounded-xl border border-border bg-surface p-4 shadow-2xs"
-                      >
-                        <div className="flex flex-wrap items-start justify-between gap-3">
-                          <div className="space-y-1">
-                            <div className="flex flex-wrap items-center gap-2 text-xs text-foreground-muted">
-                              <span className="rounded bg-surface-muted px-2 py-0.5 font-medium text-foreground">
-                                {CLASS_TYPE_LABELS[item.class_type]}
-                              </span>
-                              <span className="inline-flex items-center gap-1 font-mono">
-                                <Clock className="h-3 w-3" aria-hidden="true" />
-                                {formatDateTimePtBR(item.scheduled_at)} (
-                                {item.duration_minutes} min)
-                              </span>
+                    {subjectClasses.map((item) => {
+                      const linkedNote = notionNoteByClassId.get(item.id);
+                      const isSyncing = syncingClassId === item.id;
+                      const feedback = notionFeedbackByClass[item.id];
+
+                      return (
+                        <li
+                          key={item.id}
+                          className="rounded-xl border border-border bg-surface p-4 shadow-2xs"
+                        >
+                          <div className="flex flex-wrap items-start justify-between gap-3">
+                            <div className="space-y-1">
+                              <div className="flex flex-wrap items-center gap-2 text-xs text-foreground-muted">
+                                <span className="rounded bg-surface-muted px-2 py-0.5 font-medium text-foreground">
+                                  {CLASS_TYPE_LABELS[item.class_type]}
+                                </span>
+                                <span className="inline-flex items-center gap-1 font-mono">
+                                  <Clock className="h-3 w-3" aria-hidden="true" />
+                                  {formatDateTimePtBR(item.scheduled_at)} (
+                                  {item.duration_minutes} min)
+                                </span>
+                              </div>
+                              <h3 className="text-sm font-semibold text-foreground">
+                                {item.title}
+                              </h3>
                             </div>
-                            <h3 className="text-sm font-semibold text-foreground">
-                              {item.title}
-                            </h3>
+
+                            <button
+                              type="button"
+                              onClick={() => void deleteClassSession(item.id)}
+                              aria-label={`Excluir aula ${item.title}`}
+                              className="rounded-lg p-1.5 text-foreground-muted transition-colors hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-950/60"
+                            >
+                              <Trash2 className="h-4 w-4" aria-hidden="true" />
+                            </button>
                           </div>
 
-                          <button
-                            type="button"
-                            onClick={() => void deleteClassSession(item.id)}
-                            aria-label={`Excluir aula ${item.title}`}
-                            className="rounded-lg p-1.5 text-foreground-muted transition-colors hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-950/60"
-                          >
-                            <Trash2 className="h-4 w-4" aria-hidden="true" />
-                          </button>
-                        </div>
+                          <div className="mt-3 flex flex-wrap items-center gap-1.5 border-t border-border/70 pt-3">
+                            {CLASS_STATUS_ORDER.map((s) => {
+                              const active = item.status === s;
+                              return (
+                                <button
+                                  key={s}
+                                  type="button"
+                                  onClick={() => void updateClassStatus(item.id, s)}
+                                  className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-medium transition-colors ${
+                                    active
+                                      ? "bg-accent-soft text-accent ring-1 ring-accent/30"
+                                      : "bg-surface-muted text-foreground-muted hover:text-foreground"
+                                  }`}
+                                >
+                                  {active && (
+                                    <CheckCircle2
+                                      className="h-3 w-3"
+                                      aria-hidden="true"
+                                    />
+                                  )}
+                                  {CLASS_STATUS_LABELS[s]}
+                                </button>
+                              );
+                            })}
+                          </div>
 
-                        <div className="mt-3 flex flex-wrap items-center gap-1.5 border-t border-border/70 pt-3">
-                          {CLASS_STATUS_ORDER.map((s) => {
-                            const active = item.status === s;
-                            return (
-                              <button
-                                key={s}
-                                type="button"
-                                onClick={() => void updateClassStatus(item.id, s)}
-                                className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-medium transition-colors ${
-                                  active
-                                    ? "bg-accent-soft text-accent ring-1 ring-accent/30"
-                                    : "bg-surface-muted text-foreground-muted hover:text-foreground"
-                                }`}
-                              >
-                                {active && (
-                                  <CheckCircle2
-                                    className="h-3 w-3"
+                          {/* Ações do Notion por aula */}
+                          <div className="mt-3 flex flex-col gap-2 border-t border-border/70 pt-3">
+                            {!linkedNote ? (
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <span className="text-xs text-foreground-muted">
+                                  Sem resumo vinculado no Notion
+                                </span>
+                                <button
+                                  id={`create-notion-summary-${item.id}`}
+                                  type="button"
+                                  onClick={() => setTemplateModalClass(item)}
+                                  className="inline-flex min-h-9 items-center gap-1.5 rounded-xl bg-accent px-3.5 py-1.5 text-xs font-semibold text-white shadow-2xs transition-colors hover:bg-accent-strong dark:text-slate-950"
+                                >
+                                  <FilePlus2
+                                    className="h-3.5 w-3.5"
                                     aria-hidden="true"
                                   />
+                                  Criar resumo no Notion
+                                </button>
+                              </div>
+                            ) : (
+                              <>
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <a
+                                    href={linkedNote.notion_url}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="inline-flex min-h-9 items-center gap-1.5 rounded-xl bg-accent px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-accent-strong dark:text-slate-950"
+                                  >
+                                    <ExternalLink
+                                      className="h-3.5 w-3.5"
+                                      aria-hidden="true"
+                                    />
+                                    Abrir no Notion
+                                  </a>
+
+                                  <button
+                                    type="button"
+                                    disabled={isSyncing}
+                                    onClick={() => void handleSyncNotion(item.id)}
+                                    className="inline-flex min-h-9 items-center gap-1.5 rounded-xl border border-border bg-surface px-3 py-1.5 text-xs font-semibold text-foreground transition-colors hover:border-accent hover:text-accent disabled:opacity-60"
+                                  >
+                                    {isSyncing ? (
+                                      <Loader2
+                                        className="h-3.5 w-3.5 animate-spin"
+                                        aria-hidden="true"
+                                      />
+                                    ) : (
+                                      <RefreshCw
+                                        className="h-3.5 w-3.5"
+                                        aria-hidden="true"
+                                      />
+                                    )}
+                                    {isSyncing ? "Sincronizando…" : "Sincronizar"}
+                                  </button>
+
+                                  <button
+                                    type="button"
+                                    onClick={() => setSummaryDrawerClassId(item.id)}
+                                    className="inline-flex min-h-9 items-center gap-1.5 rounded-xl border border-border bg-surface-muted/60 px-3 py-1.5 text-xs font-semibold text-foreground transition-colors hover:border-accent hover:text-accent"
+                                  >
+                                    <BookOpenText
+                                      className="h-3.5 w-3.5"
+                                      aria-hidden="true"
+                                    />
+                                    Ver resumo
+                                  </button>
+                                </div>
+
+                                {linkedNote.last_synced_at && (
+                                  <p className="font-mono text-[11px] text-foreground-muted">
+                                    Sincronizado em{" "}
+                                    {formatDateTimePtBR(linkedNote.last_synced_at)}
+                                  </p>
                                 )}
-                                {CLASS_STATUS_LABELS[s]}
-                              </button>
-                            );
-                          })}
-                        </div>
-                      </li>
-                    ))}
+                              </>
+                            )}
+
+                            {feedback && (
+                              <p
+                                role="status"
+                                className={`rounded-lg px-2.5 py-1.5 text-xs font-medium ${
+                                  feedback.type === "error"
+                                    ? "bg-rose-50 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300"
+                                    : feedback.type === "success"
+                                      ? "bg-emerald-50 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300"
+                                      : "bg-surface-muted text-foreground-muted"
+                                }`}
+                              >
+                                {feedback.message}
+                              </p>
+                            )}
+                          </div>
+                        </li>
+                      );
+                    })}
                   </ul>
                 )}
               </div>
@@ -1032,6 +1249,42 @@ export function SubjectDetailView({ subjectId }: { subjectId: string }) {
         subject={subject}
         links={links}
         onImported={refreshData}
+      />
+
+      <NotionTemplateModal
+        open={Boolean(templateModalClass)}
+        classItem={templateModalClass}
+        subject={subject}
+        onClose={() => setTemplateModalClass(null)}
+        onCreated={(note, classStatus) => {
+          upsertNotionNote(note, classStatus);
+          if (note.class_id) {
+            setNotionFeedbackByClass((prev) => ({
+              ...prev,
+              [note.class_id!]: {
+                type: "success",
+                message: "Página criada no Notion e vinculada à aula.",
+              },
+            }));
+          }
+        }}
+      />
+
+      <NotionSummaryDrawer
+        open={Boolean(summaryDrawerClass && summaryDrawerNote)}
+        classItem={summaryDrawerClass}
+        note={summaryDrawerNote}
+        subject={subject}
+        syncing={
+          Boolean(summaryDrawerClass && syncingClassId === summaryDrawerClass.id)
+        }
+        feedback={
+          summaryDrawerClass
+            ? notionFeedbackByClass[summaryDrawerClass.id] ?? null
+            : null
+        }
+        onSync={(classId) => void handleSyncNotion(classId)}
+        onClose={() => setSummaryDrawerClassId(null)}
       />
     </div>
   );

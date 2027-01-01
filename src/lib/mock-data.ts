@@ -776,6 +776,7 @@ export const INITIAL_MEDHUB_DATA: MedHubDataSnapshot = {
   calendarEvents: MOCK_CALENDAR_EVENTS,
   syllabusTopics: [],
   classes: [],
+  notionNotes: [],
   reviewItems: [],
 };
 

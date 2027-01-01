@@ -21,6 +21,7 @@ import type {
   EnrollmentStatus,
   MasteryStatus,
   MedHubDataSnapshot,
+  NotionNote,
   Semester,
   SemesterCode,
   Subject,
@@ -79,6 +80,10 @@ interface MedHubContextValue {
     topicId: string,
     status: MasteryStatus
   ) => Promise<void>;
+  upsertNotionNote: (
+    note: NotionNote,
+    updatedClassStatus?: ClassStatus
+  ) => void;
   refreshData: () => Promise<void>;
   markEventsSynced: (
     syncedEvents: Array<{ id: string; googleEventId: string }>,
@@ -139,6 +144,7 @@ function readLocalState(): PersistedState | null {
           parsed.data.calendarEvents ?? INITIAL_MEDHUB_DATA.calendarEvents,
         syllabusTopics: parsed.data.syllabusTopics ?? [],
         classes: parsed.data.classes ?? [],
+        notionNotes: parsed.data.notionNotes ?? [],
         reviewItems: parsed.data.reviewItems ?? [],
       },
     };
@@ -203,6 +209,7 @@ export function MedHubProvider({ children }: { children: React.ReactNode }) {
         eventsRes,
         topicsRes,
         classesRes,
+        notionNotesRes,
         reviewsRes,
       ] = await Promise.all([
         supabase.from("semesters").select("*").order("code"),
@@ -214,6 +221,10 @@ export function MedHubProvider({ children }: { children: React.ReactNode }) {
           .from("classes")
           .select("*")
           .order("scheduled_at", { ascending: false }),
+        supabase
+          .from("notion_notes")
+          .select("*")
+          .order("updated_at", { ascending: false }),
         supabase.from("review_items").select("*").order("due_date"),
       ]);
 
@@ -262,6 +273,7 @@ export function MedHubProvider({ children }: { children: React.ReactNode }) {
             syllabusTopics:
               (topicsRes.data as MedHubDataSnapshot["syllabusTopics"]) ?? [],
             classes: (classesRes.data as ClassSession[]) ?? [],
+            notionNotes: (notionNotesRes.data as NotionNote[]) ?? [],
             reviewItems:
               (reviewsRes.data as MedHubDataSnapshot["reviewItems"]) ?? [],
           },
@@ -638,6 +650,9 @@ export function MedHubProvider({ children }: { children: React.ReactNode }) {
       setData((prev) => ({
         ...prev,
         classes: prev.classes.filter((c) => c.id !== classId),
+        notionNotes: prev.notionNotes.map((n) =>
+          n.class_id === classId ? { ...n, class_id: null } : n
+        ),
       }));
 
       const supabase = getSupabaseBrowserClient();
@@ -666,6 +681,40 @@ export function MedHubProvider({ children }: { children: React.ReactNode }) {
       }
     },
     [storageMode]
+  );
+
+  const upsertNotionNote = useCallback(
+    (note: NotionNote, updatedClassStatus?: ClassStatus) => {
+      setData((prev) => {
+        const exists = prev.notionNotes.some(
+          (item) =>
+            item.id === note.id || item.notion_page_id === note.notion_page_id
+        );
+        const notionNotes = exists
+          ? prev.notionNotes.map((item) =>
+              item.id === note.id || item.notion_page_id === note.notion_page_id
+                ? note
+                : item
+            )
+          : [note, ...prev.notionNotes];
+
+        const classes =
+          updatedClassStatus && note.class_id
+            ? prev.classes.map((cls) =>
+                cls.id === note.class_id
+                  ? { ...cls, status: updatedClassStatus }
+                  : cls
+              )
+            : prev.classes;
+
+        return {
+          ...prev,
+          notionNotes,
+          classes,
+        };
+      });
+    },
+    []
   );
 
   const refreshData = useCallback(async () => {
@@ -723,6 +772,7 @@ export function MedHubProvider({ children }: { children: React.ReactNode }) {
       updateClassStatus,
       deleteClassSession,
       updateTopicMastery,
+      upsertNotionNote,
       refreshData,
       markEventsSynced,
       resetLocalState,
@@ -747,6 +797,7 @@ export function MedHubProvider({ children }: { children: React.ReactNode }) {
       updateClassStatus,
       deleteClassSession,
       updateTopicMastery,
+      upsertNotionNote,
       refreshData,
       markEventsSynced,
       resetLocalState,

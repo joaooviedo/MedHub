@@ -199,7 +199,38 @@ export interface MedHubDataSnapshot {
   calendarEvents: CalendarEvent[];
   syllabusTopics: SyllabusTopic[];
   classes: ClassSession[];
+  notionNotes: NotionNote[];
   reviewItems: ReviewItem[];
+}
+
+export type NotionTemplateId =
+  | "livre"
+  | "clinico"
+  | "diagnostico_farmaco"
+  | "conceitual_procedimental";
+
+export interface NotionStatusResponse {
+  connected: boolean;
+  configured?: boolean;
+  databaseTitle: string | null;
+  error?: string;
+}
+
+export interface CreateClassNotionResponse {
+  ok: boolean;
+  alreadyExists?: boolean;
+  note?: NotionNote;
+  classStatus?: ClassStatus;
+  error?: string;
+}
+
+export interface SyncClassNotionResponse {
+  ok: boolean;
+  changed?: boolean;
+  updatedClassStatus?: boolean;
+  classStatus?: ClassStatus;
+  note?: NotionNote;
+  error?: string;
 }
 
 export type GoogleCalendarStatusStep =
